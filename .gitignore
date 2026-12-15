@@ -1,0 +1,11 @@
+local.properties
+build/
+app/build/
+.gradle/
+dist/
+node_modules/
+src-tauri/target/
+*.jks
+*.keystore
+build_err.txt
+build_debug.txt

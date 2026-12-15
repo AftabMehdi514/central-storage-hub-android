@@ -1,0 +1,3 @@
+-keep class com.centralstoragehub.android.provider.ApkContentProvider { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

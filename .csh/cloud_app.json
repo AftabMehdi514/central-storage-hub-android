@@ -1,0 +1,14 @@
+{
+  "app_id": "central-storage-hub-android",
+  "name": "Central Storage Hub (Android)",
+  "description": "Mobile companion built automatically via GitHub Actions Cloud Build.",
+  "platform": "android",
+  "executable_name": "com.centralstoragehub.android",
+  "install_type": "apk",
+  "version": "1.0.1",
+  "release_notes": "First GitHub Actions Cloud Build",
+  "icon_path": "icon.png",
+  "github_owner": "AftabMehdi514",
+  "github_repo": "central-storage-hub-android",
+  "visibility": "public"
+}

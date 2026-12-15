@@ -1,0 +1,802 @@
+package com.centralstoragehub.android.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.centralstoragehub.android.data.AppStoreManager
+import com.centralstoragehub.android.data.ConfigStore
+import com.centralstoragehub.android.data.DriveApiClient
+import com.centralstoragehub.android.data.OAuthManager
+import com.centralstoragehub.android.model.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.time.Instant
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class HubUiState(
+    val currentTab: MainTab = MainTab.FILES,
+    val oauth: OAuthConfig = OAuthConfig(),
+    val accounts: List<DriveAccount> = emptyList(),
+    val activeAccountId: String? = null,
+    val scope: BrowseScope = BrowseScope.HUB,
+    val breadcrumbs: List<BreadcrumbNode> = emptyList(),
+    val files: List<DriveFileItem> = emptyList(),
+    val searchQuery: String = "",
+    val viewMode: ViewMode = ViewMode.LIST,
+    val categoryFilter: CategoryFilter = CategoryFilter.ALL,
+    val selectedIds: Set<String> = emptySet(),
+    val isLoadingFiles: Boolean = false,
+    val isConnectingDrive: Boolean = false,
+
+    // App Store
+    val storeCatalog: StoreCatalog = StoreCatalog(),
+    val installedApps: Map<String, InstalledAppRecord> = emptyMap(),
+    val storePlatformFilter: String = "android", // "android" | "all" | "windows"
+    val isLoadingStore: Boolean = false,
+    val canInstallApks: Boolean = true,
+    val installingAppId: String? = null,
+
+    // Transfers & Logs
+    val transfers: List<TransferItem> = emptyList(),
+    val logs: List<LogEntry> = emptyList(),
+    val toastMessage: String? = null,
+
+    // Move Dialog
+    val moveTargetItems: List<DriveFileItem> = emptyList(),
+    val moveBrowseStack: List<BreadcrumbNode> = emptyList(),
+    val moveFolders: List<DriveFileItem> = emptyList(),
+    val moveLoading: Boolean = false
+) {
+    val activeAccount: DriveAccount?
+        get() = accounts.firstOrNull { it.id == activeAccountId }
+            ?: accounts.firstOrNull { it.isDefault }
+            ?: accounts.firstOrNull()
+
+    val currentFolderId: String
+        get() = breadcrumbs.lastOrNull()?.id
+            ?: if (scope == BrowseScope.HUB) activeAccount?.hubFolderId ?: "root" else "root"
+
+    val androidUpdatesCount: Int
+        get() = storeCatalog.apps.count { app ->
+            if (app.platform != "android") return@count false
+            val inst = installedApps[app.appId] ?: return@count false
+            app.latestVersion.isNotBlank() && inst.installedVersion != app.latestVersion
+        }
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+    private val configStore = ConfigStore(application)
+    private val oauthManager = OAuthManager(httpClient)
+    private val driveClient = DriveApiClient(httpClient)
+    private val storeManager = AppStoreManager(httpClient, driveClient, configStore)
+
+    private val _uiState = MutableStateFlow(HubUiState())
+    val uiState: StateFlow<HubUiState> = _uiState.asStateFlow()
+
+    private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+    init {
+        val persisted = configStore.loadState()
+        val defaultAcc = persisted.accounts.firstOrNull { it.isDefault } ?: persisted.accounts.firstOrNull()
+        val canInstall = storeManager.canInstallApks(application)
+        val initialCrumbs = if (defaultAcc != null) {
+            listOf(BreadcrumbNode(defaultAcc.hubFolderId, defaultAcc.hubFolderName))
+        } else emptyList()
+
+        _uiState.value = HubUiState(
+            oauth = persisted.oauth,
+            accounts = persisted.accounts,
+            activeAccountId = defaultAcc?.id,
+            breadcrumbs = initialCrumbs,
+            canInstallApks = canInstall
+        )
+        addLog("info", "Central Storage Hub Mobile ready", "Using native Drive API v3 & Vivo-safe APK provider.")
+
+        if (defaultAcc != null) {
+            refreshCurrentFolder()
+            refreshStoreCatalog()
+        }
+    }
+
+    fun onResumeRefresh() {
+        val ctx = getApplication<Application>()
+        val canInstall = storeManager.canInstallApks(ctx)
+        val resolved = storeManager.resolveInstalledApps(ctx, _uiState.value.storeCatalog.apps)
+        _uiState.update { it.copy(canInstallApks = canInstall, installedApps = resolved) }
+    }
+
+    fun selectTab(tab: MainTab) {
+        _uiState.update { it.copy(currentTab = tab, selectedIds = emptySet()) }
+        if (tab == MainTab.STORE && _uiState.value.storeCatalog.apps.isEmpty() && _uiState.value.activeAccount != null) {
+            refreshStoreCatalog()
+        }
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    private fun showToast(msg: String) {
+        _uiState.update { it.copy(toastMessage = msg) }
+    }
+
+    private fun addLog(level: String, title: String, detail: String) {
+        val entry = LogEntry(
+            id = UUID.randomUUID().toString(),
+            timestamp = LocalTime.now().format(timeFmt),
+            level = level,
+            title = title,
+            detail = detail
+        )
+        _uiState.update { it.copy(logs = (listOf(entry) + it.logs).take(200)) }
+    }
+
+    fun formatLogsForClipboard(): String {
+        return _uiState.value.logs.joinToString("\n") {
+            "[${it.timestamp}] [${it.level.uppercase()}] ${it.title} — ${it.detail}"
+        }
+    }
+
+    fun clearLogs() {
+        _uiState.update { it.copy(logs = emptyList()) }
+    }
+
+    // --- OAuth & Accounts ---
+
+    fun saveOAuthConfig(clientId: String, clientSecret: String, hubRootName: String) {
+        val updated = _uiState.value.oauth.copy(
+            clientId = clientId.trim(),
+            clientSecret = clientSecret.trim(),
+            hubRootName = hubRootName.trim().ifBlank { "Central Hub" }
+        )
+        persist(oauth = updated)
+        addLog("success", "OAuth settings saved", "Client ID updated for Google Drive sign-in.")
+        showToast("OAuth configuration saved")
+    }
+
+    fun importOAuthJson(raw: String) {
+        runCatching { configStore.parseOAuthJson(raw) }
+            .onSuccess { cfg ->
+                persist(oauth = cfg)
+                addLog("success", "Imported OAuth JSON", "Ready to connect Google Drive accounts.")
+                showToast("OAuth JSON imported")
+            }
+            .onFailure { err ->
+                addLog("error", "Invalid OAuth JSON", err.message ?: "Parse error")
+                showToast("Invalid OAuth JSON: ${err.message}")
+            }
+    }
+
+    fun exportOAuthJson(): String = configStore.exportOAuthJson(_uiState.value.oauth)
+
+    fun connectGoogleDrive() {
+        if (_uiState.value.isConnectingDrive) return
+        val cfg = _uiState.value.oauth
+        if (cfg.clientId.isBlank()) {
+            showToast("Import or save your Google OAuth JSON in Settings first.")
+            _uiState.update { it.copy(currentTab = MainTab.SETTINGS) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isConnectingDrive = true) }
+            addLog("info", "Opening Google Sign-In", "Waiting for Chrome Custom Tabs OAuth callback...")
+            runCatching {
+                val tokens = oauthManager.runGoogleOAuthFlow(getApplication(), cfg)
+                val about = driveClient.fetchUserAndQuota(tokens.accessToken)
+                val hub = driveClient.discoverOrCreateHub(tokens.accessToken, cfg.hubRootName)
+
+                val existing = _uiState.value.accounts.toMutableList()
+                val existingIdx = existing.indexOfFirst { it.email.equals(about.email, ignoreCase = true) }
+                val keepRefresh = if (tokens.refreshToken.isNotBlank()) {
+                    tokens.refreshToken
+                } else {
+                    existing.getOrNull(existingIdx)?.refreshToken.orEmpty()
+                }
+                val isFirst = existing.isEmpty()
+                val acc = DriveAccount(
+                    id = existing.getOrNull(existingIdx)?.id ?: UUID.randomUUID().toString(),
+                    email = about.email,
+                    displayName = about.displayName,
+                    accessToken = tokens.accessToken,
+                    refreshToken = keepRefresh,
+                    expiresAtEpochSec = tokens.expiresAtEpochSec,
+                    isDefault = existing.getOrNull(existingIdx)?.isDefault ?: isFirst,
+                    hubFolderId = hub.folderId,
+                    hubFolderName = hub.folderName,
+                    hubDiscoveredExisting = hub.discoveredExisting,
+                    storageUsed = about.storageUsed,
+                    storageLimit = about.storageLimit,
+                    connectedAt = Instant.now().toString()
+                )
+                if (existingIdx >= 0) existing[existingIdx] = acc else existing.add(acc)
+                persist(accounts = existing)
+                selectAccount(acc.id)
+                addLog("success", "Connected ${acc.email}", "Central Hub folder: ${acc.hubFolderName}")
+                showToast("Connected ${acc.email}")
+            }.onFailure { err ->
+                addLog("error", "Drive sign-in failed", err.message ?: "Unknown error")
+                showToast("Sign-in failed: ${err.message}")
+            }
+            _uiState.update { it.copy(isConnectingDrive = false) }
+        }
+    }
+
+    fun selectAccount(accountId: String) {
+        val acc = _uiState.value.accounts.firstOrNull { it.id == accountId } ?: return
+        val rootCrumb = if (_uiState.value.scope == BrowseScope.HUB) {
+            BreadcrumbNode(acc.hubFolderId, acc.hubFolderName)
+        } else {
+            BreadcrumbNode("root", "My Drive")
+        }
+        _uiState.update {
+            it.copy(
+                activeAccountId = acc.id,
+                breadcrumbs = listOf(rootCrumb),
+                selectedIds = emptySet(),
+                searchQuery = ""
+            )
+        }
+        refreshCurrentFolder()
+        refreshStoreCatalog()
+    }
+
+    fun setDefaultAccount(accountId: String) {
+        val updated = _uiState.value.accounts.map { it.copy(isDefault = it.id == accountId) }
+        persist(accounts = updated)
+        showToast("Default drive updated")
+    }
+
+    fun removeAccount(accountId: String) {
+        val remaining = _uiState.value.accounts.filterNot { it.id == accountId }.toMutableList()
+        if (remaining.isNotEmpty() && remaining.none { it.isDefault }) {
+            remaining[0] = remaining[0].copy(isDefault = true)
+        }
+        persist(accounts = remaining)
+        val next = remaining.firstOrNull { it.isDefault } ?: remaining.firstOrNull()
+        if (next != null) {
+            selectAccount(next.id)
+        } else {
+            _uiState.update {
+                it.copy(
+                    activeAccountId = null,
+                    breadcrumbs = emptyList(),
+                    files = emptyList(),
+                    storeCatalog = StoreCatalog(),
+                    selectedIds = emptySet()
+                )
+            }
+        }
+        addLog("info", "Drive disconnected", "Removed account from this device.")
+    }
+
+    fun setScope(scope: BrowseScope) {
+        val acc = _uiState.value.activeAccount ?: return
+        val rootCrumb = if (scope == BrowseScope.HUB) {
+            BreadcrumbNode(acc.hubFolderId, acc.hubFolderName)
+        } else {
+            BreadcrumbNode("root", "My Drive")
+        }
+        _uiState.update {
+            it.copy(
+                scope = scope,
+                breadcrumbs = listOf(rootCrumb),
+                selectedIds = emptySet(),
+                searchQuery = ""
+            )
+        }
+        refreshCurrentFolder()
+    }
+
+    private fun persist(
+        oauth: OAuthConfig = _uiState.value.oauth,
+        accounts: List<DriveAccount> = _uiState.value.accounts
+    ) {
+        configStore.saveState(ConfigStore.PersistedState(oauth = oauth, accounts = accounts))
+        _uiState.update { it.copy(oauth = oauth, accounts = accounts) }
+    }
+
+    private suspend fun validTokenFor(account: DriveAccount): String {
+        return oauthManager.ensureValidToken(_uiState.value.oauth, account) { updatedAcc ->
+            val list = _uiState.value.accounts.map { if (it.id == updatedAcc.id) updatedAcc else it }
+            persist(accounts = list)
+        }
+    }
+
+    // --- File Explorer ---
+
+    fun setSearchQuery(q: String) {
+        _uiState.update { it.copy(searchQuery = q) }
+    }
+
+    fun setViewMode(mode: ViewMode) {
+        _uiState.update { it.copy(viewMode = mode) }
+    }
+
+    fun setCategoryFilter(filter: CategoryFilter) {
+        _uiState.update { it.copy(categoryFilter = filter) }
+    }
+
+    fun toggleSelection(fileId: String) {
+        _uiState.update { state ->
+            val next = state.selectedIds.toMutableSet()
+            if (!next.add(fileId)) next.remove(fileId)
+            state.copy(selectedIds = next)
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+    }
+
+    fun openFolder(folder: DriveFileItem) {
+        if (!folder.isFolder) return
+        _uiState.update {
+            it.copy(
+                breadcrumbs = it.breadcrumbs + BreadcrumbNode(folder.id, folder.name),
+                selectedIds = emptySet(),
+                searchQuery = ""
+            )
+        }
+        refreshCurrentFolder()
+    }
+
+    fun navigateToBreadcrumb(index: Int) {
+        val crumbs = _uiState.value.breadcrumbs
+        if (index < 0 || index >= crumbs.size) return
+        _uiState.update {
+            it.copy(
+                breadcrumbs = crumbs.take(index + 1),
+                selectedIds = emptySet(),
+                searchQuery = ""
+            )
+        }
+        refreshCurrentFolder()
+    }
+
+    fun navigateUp(): Boolean {
+        val crumbs = _uiState.value.breadcrumbs
+        if (crumbs.size <= 1) return false
+        navigateToBreadcrumb(crumbs.lastIndex - 1)
+        return true
+    }
+
+    fun refreshCurrentFolder() {
+        val acc = _uiState.value.activeAccount ?: return
+        val folderId = _uiState.value.currentFolderId
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingFiles = true) }
+            runCatching {
+                val token = validTokenFor(acc)
+                val items = driveClient.listFolderItems(token, folderId)
+                runCatching {
+                    val about = driveClient.fetchUserAndQuota(token)
+                    val updatedList = _uiState.value.accounts.map {
+                        if (it.id == acc.id) it.copy(storageUsed = about.storageUsed, storageLimit = about.storageLimit) else it
+                    }
+                    persist(accounts = updatedList)
+                }
+                _uiState.update { it.copy(files = items) }
+            }.onFailure { err ->
+                addLog("error", "Could not load folder", err.message ?: "Network error")
+                showToast("Load failed: ${err.message}")
+            }
+            _uiState.update { it.copy(isLoadingFiles = false) }
+        }
+    }
+
+    fun createFolder(name: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        val parentId = _uiState.value.currentFolderId
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                driveClient.createFolder(token, parentId, name)
+                addLog("success", "Created folder", name)
+                showToast("Folder '$name' created")
+                refreshCurrentFolder()
+            }.onFailure { err ->
+                addLog("error", "Create folder failed", err.message ?: "Unknown")
+                showToast("Failed: ${err.message}")
+            }
+        }
+    }
+
+    fun renameItem(item: DriveFileItem, newName: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                driveClient.renameItem(token, item.id, newName)
+                addLog("success", "Renamed item", "${item.name} -> $newName")
+                showToast("Renamed to $newName")
+                refreshCurrentFolder()
+            }.onFailure { err ->
+                addLog("error", "Rename failed", err.message ?: "Unknown")
+                showToast("Rename failed: ${err.message}")
+            }
+        }
+    }
+
+    fun duplicateItem(item: DriveFileItem) {
+        val acc = _uiState.value.activeAccount ?: return
+        val parentId = _uiState.value.currentFolderId
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                val copyName = "Copy of ${item.name}"
+                driveClient.copyItem(token, item.id, parentId, copyName)
+                addLog("success", "Duplicated file", copyName)
+                showToast("Duplicated ${item.name}")
+                refreshCurrentFolder()
+            }.onFailure { err ->
+                addLog("error", "Duplicate failed", err.message ?: "Unknown")
+                showToast("Duplicate failed: ${err.message}")
+            }
+        }
+    }
+
+    fun trashItems(items: List<DriveFileItem>) {
+        val acc = _uiState.value.activeAccount ?: return
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                items.forEach { driveClient.trashItem(token, it.id) }
+                addLog("info", "Moved to Trash", "${items.size} item(s) moved to Drive Trash.")
+                showToast("Moved ${items.size} item(s) to Trash")
+                _uiState.update { it.copy(selectedIds = emptySet()) }
+                refreshCurrentFolder()
+            }.onFailure { err ->
+                addLog("error", "Trash failed", err.message ?: "Unknown")
+                showToast("Trash failed: ${err.message}")
+            }
+        }
+    }
+
+    // --- Move Folder Picker ---
+
+    fun startMoveDialog(items: List<DriveFileItem>) {
+        val acc = _uiState.value.activeAccount ?: return
+        val rootCrumb = if (_uiState.value.scope == BrowseScope.HUB) {
+            BreadcrumbNode(acc.hubFolderId, acc.hubFolderName)
+        } else {
+            BreadcrumbNode("root", "My Drive")
+        }
+        _uiState.update {
+            it.copy(
+                moveTargetItems = items,
+                moveBrowseStack = listOf(rootCrumb),
+                moveFolders = emptyList(),
+                moveLoading = true
+            )
+        }
+        loadMoveSubfolders(rootCrumb.id)
+    }
+
+    fun dismissMoveDialog() {
+        _uiState.update { it.copy(moveTargetItems = emptyList(), moveBrowseStack = emptyList(), moveFolders = emptyList()) }
+    }
+
+    fun moveDialogOpenFolder(folder: DriveFileItem) {
+        _uiState.update {
+            it.copy(
+                moveBrowseStack = it.moveBrowseStack + BreadcrumbNode(folder.id, folder.name),
+                moveLoading = true
+            )
+        }
+        loadMoveSubfolders(folder.id)
+    }
+
+    fun moveDialogGoUp() {
+        val stack = _uiState.value.moveBrowseStack
+        if (stack.size <= 1) return
+        val next = stack.dropLast(1)
+        _uiState.update { it.copy(moveBrowseStack = next, moveLoading = true) }
+        loadMoveSubfolders(next.last().id)
+    }
+
+    private fun loadMoveSubfolders(parentId: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        val movingIds = _uiState.value.moveTargetItems.map { it.id }.toSet()
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                val folders = driveClient.listSubfolders(token, parentId).filterNot { it.id in movingIds }
+                _uiState.update { it.copy(moveFolders = folders, moveLoading = false) }
+            }.onFailure {
+                _uiState.update { it.copy(moveLoading = false) }
+            }
+        }
+    }
+
+    fun confirmMoveHere() {
+        val acc = _uiState.value.activeAccount ?: return
+        val dest = _uiState.value.moveBrowseStack.lastOrNull() ?: return
+        val oldParentId = _uiState.value.currentFolderId
+        val items = _uiState.value.moveTargetItems
+        dismissMoveDialog()
+        if (items.isEmpty() || dest.id == oldParentId) return
+
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                items.forEach { driveClient.moveItem(token, it.id, oldParentId, dest.id) }
+                addLog("success", "Moved items", "Moved ${items.size} item(s) to ${dest.name}")
+                showToast("Moved ${items.size} item(s) to ${dest.name}")
+                _uiState.update { it.copy(selectedIds = emptySet()) }
+                refreshCurrentFolder()
+            }.onFailure { err ->
+                addLog("error", "Move failed", err.message ?: "Unknown")
+                showToast("Move failed: ${err.message}")
+            }
+        }
+    }
+
+    // --- Uploads & Downloads ---
+
+    fun uploadUris(uris: List<Uri>) {
+        val acc = _uiState.value.activeAccount ?: return
+        if (uris.isEmpty()) return
+        val parentId = _uiState.value.currentFolderId
+        val ctx = getApplication<Application>()
+
+        uris.forEach { uri ->
+            val transferId = UUID.randomUUID().toString()
+            val startedAt = System.currentTimeMillis()
+            upsertTransfer(
+                TransferItem(
+                    id = transferId,
+                    kind = "upload",
+                    fileName = "Preparing upload...",
+                    bytesDone = 0L,
+                    totalBytes = 0L,
+                    status = "active",
+                    message = "Uploading to Drive",
+                    startedAtMs = startedAt
+                )
+            )
+            viewModelScope.launch {
+                runCatching {
+                    val token = validTokenFor(acc)
+                    val uploadedName = driveClient.uploadUriResumable(
+                        context = ctx,
+                        accessToken = token,
+                        parentId = parentId,
+                        uri = uri
+                    ) { done, total, name ->
+                        updateTransferProgress(transferId, name, done, total, "Uploading to Drive")
+                    }
+                    completeTransfer(transferId, uploadedName, "Uploaded")
+                    addLog("success", "Uploaded $uploadedName", "2 MiB chunked upload complete.")
+                    refreshCurrentFolder()
+                }.onFailure { err ->
+                    failTransfer(transferId, err.message ?: "Upload failed")
+                    addLog("error", "Upload failed", err.message ?: "Unknown")
+                }
+            }
+        }
+    }
+
+    fun downloadItems(items: List<DriveFileItem>) {
+        val acc = _uiState.value.activeAccount ?: return
+        val filesOnly = items.filterNot { it.isFolder }
+        if (filesOnly.isEmpty()) {
+            showToast("Select files to download (folders cannot be downloaded directly).")
+            return
+        }
+        val ctx = getApplication<Application>()
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+
+        filesOnly.forEach { file ->
+            val transferId = UUID.randomUUID().toString()
+            val startedAt = System.currentTimeMillis()
+            upsertTransfer(
+                TransferItem(
+                    id = transferId,
+                    kind = "download",
+                    fileName = file.name,
+                    bytesDone = 0L,
+                    totalBytes = file.size,
+                    status = "active",
+                    message = "Saving to Downloads/CentralHub",
+                    startedAtMs = startedAt
+                )
+            )
+            viewModelScope.launch {
+                runCatching {
+                    val token = validTokenFor(acc)
+                    val destUri = driveClient.downloadToPublicDownloads(
+                        context = ctx,
+                        accessToken = token,
+                        fileId = file.id,
+                        fileName = file.name,
+                        mimeType = file.mimeType,
+                        totalBytes = file.size
+                    ) { done, total ->
+                        updateTransferProgress(transferId, file.name, done, total, "Downloading")
+                    }
+                    completeTransfer(transferId, file.name, "Saved to Downloads/CentralHub")
+                    addLog("success", "Downloaded ${file.name}", "Saved to Downloads/CentralHub ($destUri)")
+                    if (filesOnly.size == 1) {
+                        showToast("Saved ${file.name} to Downloads/CentralHub")
+                    }
+                }.onFailure { err ->
+                    failTransfer(transferId, err.message ?: "Download failed")
+                    addLog("error", "Download failed: ${file.name}", err.message ?: "Unknown")
+                }
+            }
+        }
+    }
+
+    // --- Private App Store ---
+
+    fun setStorePlatformFilter(filter: String) {
+        _uiState.update { it.copy(storePlatformFilter = filter) }
+    }
+
+    fun refreshStoreCatalog() {
+        val acc = _uiState.value.activeAccount ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingStore = true) }
+            runCatching {
+                val token = validTokenFor(acc)
+                val catalog = storeManager.fetchCatalog(token)
+                val installed = storeManager.resolveInstalledApps(ctx, catalog.apps)
+                val canInstall = storeManager.canInstallApks(ctx)
+                _uiState.update {
+                    it.copy(
+                        storeCatalog = catalog,
+                        installedApps = installed,
+                        canInstallApks = canInstall
+                    )
+                }
+                addLog("info", "App Store synced", "${catalog.apps.size} app(s) loaded from .CentralAppStore.")
+            }.onFailure { err ->
+                addLog("error", "App Store sync failed", err.message ?: "Unknown")
+                showToast("Store sync failed: ${err.message}")
+            }
+            _uiState.update { it.copy(isLoadingStore = false) }
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        storeManager.openInstallPermissionSettings(getApplication())
+    }
+
+    fun installStoreApk(app: StoreApp, release: StoreRelease) {
+        val ctx = getApplication<Application>()
+        if (!storeManager.canInstallApks(ctx)) {
+            showToast("Enable 'Install unknown apps' for Central Storage Hub first.")
+            storeManager.openInstallPermissionSettings(ctx)
+            return
+        }
+        val acc = _uiState.value.activeAccount ?: return
+        val transferId = UUID.randomUUID().toString()
+        val startedAt = System.currentTimeMillis()
+        upsertTransfer(
+            TransferItem(
+                id = transferId,
+                kind = "download",
+                fileName = "${app.name} v${release.version}",
+                bytesDone = 0L,
+                totalBytes = release.size,
+                status = "active",
+                message = "Downloading APK",
+                startedAtMs = startedAt
+            )
+        )
+        _uiState.update { it.copy(installingAppId = app.appId) }
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                val msg = storeManager.downloadAndInstallApk(
+                    context = ctx,
+                    accessToken = token,
+                    app = app,
+                    release = release
+                ) { done, total ->
+                    updateTransferProgress(transferId, "${app.name} v${release.version}", done, total, "Downloading APK")
+                }
+                completeTransfer(transferId, "${app.name} v${release.version}", "Ready to install")
+                val resolved = storeManager.resolveInstalledApps(ctx, _uiState.value.storeCatalog.apps)
+                _uiState.update { it.copy(installedApps = resolved) }
+                addLog("success", "APK Installer launched", msg)
+                showToast(msg)
+            }.onFailure { err ->
+                failTransfer(transferId, err.message ?: "Install failed")
+                addLog("error", "APK install failed: ${app.name}", err.message ?: "Unknown")
+                showToast("Install failed: ${err.message}")
+            }
+            _uiState.update { it.copy(installingAppId = null) }
+        }
+    }
+
+    fun launchInstalledApp(app: StoreApp) {
+        val record = _uiState.value.installedApps[app.appId]
+        if (record == null) {
+            showToast("${app.name} is not installed yet.")
+            return
+        }
+        val ok = storeManager.launchAndroidApp(getApplication(), record)
+        if (!ok) {
+            showToast("Could not launch ${app.name}. Re-install if it was uninstalled.")
+        }
+    }
+
+    // --- Transfer Helpers ---
+
+    private fun upsertTransfer(item: TransferItem) {
+        _uiState.update { it.copy(transfers = listOf(item) + it.transfers.filterNot { t -> t.id == item.id }) }
+    }
+
+    private fun updateTransferProgress(id: String, fileName: String, done: Long, total: Long, msg: String) {
+        _uiState.update { state ->
+            state.copy(
+                transfers = state.transfers.map { t ->
+                    if (t.id != id) t else {
+                        val elapsedSec = ((System.currentTimeMillis() - t.startedAtMs).coerceAtLeast(250L)) / 1000.0
+                        val bps = done / elapsedSec
+                        val remaining = (total - done).coerceAtLeast(0L)
+                        val eta = if (bps > 100.0 && total > 0L) (remaining / bps).toLong() else null
+                        t.copy(
+                            fileName = fileName,
+                            bytesDone = done,
+                            totalBytes = total.coerceAtLeast(done),
+                            message = msg,
+                            speedBps = bps,
+                            etaSeconds = eta
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun completeTransfer(id: String, fileName: String, msg: String) {
+        _uiState.update { state ->
+            state.copy(
+                transfers = state.transfers.map { t ->
+                    if (t.id != id) t else t.copy(
+                        fileName = fileName,
+                        bytesDone = t.totalBytes.coerceAtLeast(t.bytesDone),
+                        status = "completed",
+                        message = msg,
+                        etaSeconds = 0L
+                    )
+                }
+            )
+        }
+    }
+
+    private fun failTransfer(id: String, errorMsg: String) {
+        _uiState.update { state ->
+            state.copy(
+                transfers = state.transfers.map { t ->
+                    if (t.id != id) t else t.copy(status = "error", message = errorMsg, etaSeconds = null)
+                }
+            )
+        }
+    }
+
+    fun clearCompletedTransfers() {
+        _uiState.update { state ->
+            state.copy(transfers = state.transfers.filter { it.status == "active" })
+        }
+    }
+}
