@@ -232,7 +232,7 @@ fun AppStoreScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Publish any Android APK from your Windows PC's Central Storage Hub App Store and pull down to refresh.",
+                                text = "Publish any Android APK from your Windows PC's ShipDeck App Store and pull down to refresh.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = HubColors.TextMuted
                             )
@@ -440,7 +440,7 @@ private fun StoreAppCard(
                         Icon(Icons.Outlined.DesktopWindows, contentDescription = null, tint = HubColors.TextMuted, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Installable from Central Storage Hub on Windows PC",
+                            text = "Installable from ShipDeck on Windows PC",
                             style = MaterialTheme.typography.bodySmall,
                             color = HubColors.TextMuted
                         )

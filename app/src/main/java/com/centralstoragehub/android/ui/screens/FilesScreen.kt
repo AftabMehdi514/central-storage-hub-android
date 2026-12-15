@@ -175,7 +175,7 @@ fun FilesScreen(
                                         Spacer(Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = activeAccount.displayName.ifBlank { "Central Storage Hub" },
+                                                text = activeAccount.displayName.ifBlank { "ShipDeck" },
                                                 style = MaterialTheme.typography.titleSmall,
                                                 color = Color.White,
                                                 maxLines = 1,
@@ -634,7 +634,7 @@ private fun EmptyNoDriveCard(
                     Icon(Icons.Outlined.CloudQueue, contentDescription = null, tint = HubColors.Emerald, modifier = Modifier.size(28.dp))
                 }
                 Spacer(Modifier.height(16.dp))
-                Text("Central Storage Hub", style = MaterialTheme.typography.titleLarge)
+                Text("ShipDeck", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = if (hasOAuth) {

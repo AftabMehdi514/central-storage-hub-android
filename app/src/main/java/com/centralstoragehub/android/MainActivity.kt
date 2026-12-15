@@ -1,6 +1,7 @@
 package com.centralstoragehub.android
 
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.*
@@ -29,6 +31,7 @@ import com.centralstoragehub.android.ui.components.MoveFolderDialog
 import com.centralstoragehub.android.ui.components.TransferDock
 import com.centralstoragehub.android.ui.screens.AppStoreScreen
 import com.centralstoragehub.android.ui.screens.FilesScreen
+import com.centralstoragehub.android.ui.screens.MessagesScreen
 import com.centralstoragehub.android.ui.screens.SettingsScreen
 import com.centralstoragehub.android.ui.theme.CentralHubTheme
 import com.centralstoragehub.android.ui.theme.HubColors
@@ -70,6 +73,15 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
         }
     }
 
+    var pendingMessageAttachment by remember { mutableStateOf<Uri?>(null) }
+    val messageAttachmentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingMessageAttachment = uri
+        }
+    }
+
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
         if (!msg.isNullOrBlank()) {
@@ -96,6 +108,19 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
                         onClick = { viewModel.selectTab(MainTab.FILES) },
                         icon = { Icon(Icons.Outlined.Folder, contentDescription = "Files") },
                         label = { Text("Files") },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = HubColors.Obsidian,
+                            selectedTextColor = HubColors.Obsidian,
+                            indicatorColor = Color(0xFFE2E8F0),
+                            unselectedIconColor = HubColors.TextMuted,
+                            unselectedTextColor = HubColors.TextMuted
+                        )
+                    )
+                    NavigationBarItem(
+                        selected = state.currentTab == MainTab.MESSAGES,
+                        onClick = { viewModel.selectTab(MainTab.MESSAGES) },
+                        icon = { Icon(Icons.Outlined.Forum, contentDescription = "Messages") },
+                        label = { Text("Messages") },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = HubColors.Obsidian,
                             selectedTextColor = HubColors.Obsidian,
@@ -174,6 +199,23 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
                     onDuplicateItem = viewModel::duplicateItem,
                     onStartMove = viewModel::startMoveDialog,
                     onTrashItems = viewModel::trashItems
+                )
+
+                MainTab.MESSAGES -> MessagesScreen(
+                    state = state,
+                    pendingAttachmentUri = pendingMessageAttachment,
+                    onClearPendingAttachment = { pendingMessageAttachment = null },
+                    onPickAttachment = { messageAttachmentLauncher.launch(arrayOf("*/*")) },
+                    onSelectChannel = viewModel::selectMessageChannel,
+                    onCreateChannel = viewModel::createMessageChannel,
+                    onRenameChannel = viewModel::renameMessageChannel,
+                    onSetDefaultChannel = viewModel::setDefaultMessageChannel,
+                    onDeleteChannel = viewModel::deleteMessageChannel,
+                    onRefresh = viewModel::refreshMessages,
+                    onSendMessage = viewModel::sendMessage,
+                    onDeleteMessage = viewModel::deleteMessage,
+                    onDownloadAttachment = viewModel::downloadMessageAttachment,
+                    onOpenSettings = { viewModel.selectTab(MainTab.SETTINGS) }
                 )
 
                 MainTab.STORE -> AppStoreScreen(

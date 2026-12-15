@@ -81,6 +81,7 @@ class AppStoreManager(
                     latestVersion = a.optString("latest_version"),
                     iconFileId = iconFileId,
                     localIconPath = localIconPath,
+                    archived = a.optBoolean("archived", false),
                     releases = releases
                 )
             )
@@ -89,7 +90,7 @@ class AppStoreManager(
         StoreCatalog(
             schemaVersion = root.optInt("schema_version", 2),
             updatedAt = root.optString("updated_at"),
-            apps = apps
+            apps = apps.filterNot { it.archived }
         )
     }
 
@@ -155,7 +156,7 @@ class AppStoreManager(
             if (app.platform != "android") continue
             val candidatePkg = when {
                 app.executableName.contains(".") -> app.executableName.trim()
-                app.appId.contains("central-storage-hub") -> context.packageName
+                app.appId.contains("central-storage-hub") || app.appId.contains("shipdeck") || app.appId.contains("ship-deck") -> context.packageName
                 else -> saved[app.appId]?.packageName.orEmpty()
             }
             if (candidatePkg.isNotBlank()) {

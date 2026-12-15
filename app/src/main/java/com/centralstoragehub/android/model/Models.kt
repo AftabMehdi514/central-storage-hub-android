@@ -59,6 +59,7 @@ data class StoreApp(
     val latestVersion: String,
     val iconFileId: String? = null,
     val localIconPath: String? = null,
+    val archived: Boolean = false,
     val releases: List<StoreRelease> = emptyList()
 )
 
@@ -74,6 +75,33 @@ data class InstalledAppRecord(
     val packageName: String,
     val installedVersion: String,
     val installedAt: String
+)
+
+data class MessageChannel(
+    val id: String,
+    val name: String,
+    val createdAt: String = ""
+)
+
+data class HubMessage(
+    val id: String,
+    val channelId: String = "general",
+    val text: String,
+    val createdAt: String,
+    val deviceName: String,
+    val attachmentFileId: String? = null,
+    val attachmentName: String? = null,
+    val attachmentSize: Long? = null,
+    val attachmentMime: String? = null,
+    val pending: Boolean = false
+)
+
+data class MessagesWorkspace(
+    val schemaVersion: Int = 2,
+    val updatedAt: String = "",
+    val defaultChannelId: String = "general",
+    val channels: List<MessageChannel> = listOf(MessageChannel("general", "General")),
+    val messages: List<HubMessage> = emptyList()
 )
 
 data class TransferItem(
@@ -100,4 +128,4 @@ data class LogEntry(
 enum class BrowseScope { HUB, DRIVE }
 enum class ViewMode { GRID, LIST }
 enum class CategoryFilter { ALL, FOLDERS, DOCS, MEDIA }
-enum class MainTab { FILES, STORE, SETTINGS }
+enum class MainTab { FILES, MESSAGES, STORE, SETTINGS }

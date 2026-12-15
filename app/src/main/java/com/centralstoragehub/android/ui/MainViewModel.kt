@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.centralstoragehub.android.data.AppStoreManager
 import com.centralstoragehub.android.data.ConfigStore
 import com.centralstoragehub.android.data.DriveApiClient
+import com.centralstoragehub.android.data.MessagesManager
 import com.centralstoragehub.android.data.OAuthManager
 import com.centralstoragehub.android.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,11 @@ data class HubUiState(
     val selectedIds: Set<String> = emptySet(),
     val isLoadingFiles: Boolean = false,
     val isConnectingDrive: Boolean = false,
+
+    // Messages v2
+    val messagesWorkspace: MessagesWorkspace = MessagesWorkspace(),
+    val activeChannelId: String = "general",
+    val isLoadingMessages: Boolean = false,
 
     // App Store
     val storeCatalog: StoreCatalog = StoreCatalog(),
@@ -84,6 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val oauthManager = OAuthManager(httpClient)
     private val driveClient = DriveApiClient(httpClient)
     private val storeManager = AppStoreManager(httpClient, driveClient, configStore)
+    private val messagesManager = MessagesManager(httpClient, driveClient)
 
     private val _uiState = MutableStateFlow(HubUiState())
     val uiState: StateFlow<HubUiState> = _uiState.asStateFlow()
@@ -105,11 +112,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             breadcrumbs = initialCrumbs,
             canInstallApks = canInstall
         )
-        addLog("info", "Central Storage Hub Mobile ready", "Using native Drive API v3 & Vivo-safe APK provider.")
+        addLog("info", "ShipDeck Mobile ready", "Using native Drive API v3 & Vivo-safe APK provider.")
 
         if (defaultAcc != null) {
             refreshCurrentFolder()
             refreshStoreCatalog()
+            refreshMessages()
         }
     }
 
@@ -124,6 +132,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(currentTab = tab, selectedIds = emptySet()) }
         if (tab == MainTab.STORE && _uiState.value.storeCatalog.apps.isEmpty() && _uiState.value.activeAccount != null) {
             refreshStoreCatalog()
+        }
+        if (tab == MainTab.MESSAGES && _uiState.value.activeAccount != null) {
+            _uiState.update { it.copy(activeChannelId = it.messagesWorkspace.defaultChannelId) }
+            refreshMessages()
         }
     }
 
@@ -253,6 +265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshCurrentFolder()
         refreshStoreCatalog()
+        refreshMessages()
     }
 
     fun setDefaultAccount(accountId: String) {
@@ -797,6 +810,215 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCompletedTransfers() {
         _uiState.update { state ->
             state.copy(transfers = state.transfers.filter { it.status == "active" })
+        }
+    }
+
+    // --- Multi-Channel Messages (Drive-Powered, Optimistic UI) ---
+
+    fun selectMessageChannel(channelId: String) {
+        _uiState.update { it.copy(activeChannelId = channelId) }
+    }
+
+    fun refreshMessages() {
+        val acc = _uiState.value.activeAccount ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMessages = true) }
+            runCatching {
+                val token = validTokenFor(acc)
+                messagesManager.listMessages(token, acc.email)
+            }.onSuccess { ws ->
+                _uiState.update { state ->
+                    val nextCh = if (ws.channels.any { it.id == state.activeChannelId }) {
+                        state.activeChannelId
+                    } else {
+                        ws.defaultChannelId
+                    }
+                    state.copy(messagesWorkspace = ws, activeChannelId = nextCh)
+                }
+            }.onFailure { err ->
+                addLog("error", "Messages sync failed", err.message ?: "Network error")
+            }
+            _uiState.update { it.copy(isLoadingMessages = false) }
+        }
+    }
+
+    fun sendMessage(channelId: String, text: String, attachmentUri: Uri?) {
+        val acc = _uiState.value.activeAccount ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() && attachmentUri == null) return
+
+        val tempId = "pending-${UUID.randomUUID()}"
+        val optimistic = HubMessage(
+            id = tempId,
+            channelId = channelId,
+            text = trimmed,
+            createdAt = Instant.now().toString(),
+            deviceName = android.os.Build.MODEL ?: "Phone",
+            attachmentName = if (attachmentUri != null) "Uploading file..." else null,
+            pending = true
+        )
+        _uiState.update { state ->
+            state.copy(
+                messagesWorkspace = state.messagesWorkspace.copy(
+                    messages = state.messagesWorkspace.messages + optimistic
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            val transferId = UUID.randomUUID().toString()
+            if (attachmentUri != null) {
+                upsertTransfer(TransferItem(transferId, "upload", "Uploading attachment...", 0L, 0L, "active", "Uploading...", System.currentTimeMillis()))
+            }
+            runCatching {
+                val token = validTokenFor(acc)
+                messagesManager.sendMessage(
+                    context = getApplication(),
+                    accessToken = token,
+                    accountEmail = acc.email,
+                    channelId = channelId,
+                    text = trimmed,
+                    attachmentUri = attachmentUri,
+                    onProgress = { done, total, name ->
+                        updateTransferProgress(transferId, name, done, total, "Uploading...")
+                    }
+                )
+            }.onSuccess { ws ->
+                if (attachmentUri != null) completeTransfer(transferId, "Attachment", "Sent")
+                _uiState.update { it.copy(messagesWorkspace = ws) }
+            }.onFailure { err ->
+                if (attachmentUri != null) failTransfer(transferId, err.message ?: "Failed")
+                _uiState.update { state ->
+                    state.copy(
+                        messagesWorkspace = state.messagesWorkspace.copy(
+                            messages = state.messagesWorkspace.messages.filterNot { it.id == tempId }
+                        )
+                    )
+                }
+                addLog("error", "Send message failed", err.message ?: "Unknown error")
+                showToast("Send failed: ${err.message}")
+            }
+        }
+    }
+
+    fun deleteMessage(messageId: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        _uiState.update { state ->
+            state.copy(
+                messagesWorkspace = state.messagesWorkspace.copy(
+                    messages = state.messagesWorkspace.messages.filterNot { it.id == messageId }
+                )
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                messagesManager.deleteMessage(token, acc.email, messageId)
+            }.onSuccess { ws ->
+                _uiState.update { it.copy(messagesWorkspace = ws) }
+            }.onFailure { err ->
+                addLog("error", "Delete message failed", err.message ?: "Error")
+                refreshMessages()
+            }
+        }
+    }
+
+    fun createMessageChannel(name: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                messagesManager.createChannel(token, acc.email, name)
+            }.onSuccess { ws ->
+                val created = ws.channels.lastOrNull()
+                _uiState.update {
+                    it.copy(
+                        messagesWorkspace = ws,
+                        activeChannelId = created?.id ?: it.activeChannelId
+                    )
+                }
+                showToast("Created #$name")
+            }.onFailure { err ->
+                showToast(err.message ?: "Create channel failed")
+            }
+        }
+    }
+
+    fun renameMessageChannel(channelId: String, newName: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                messagesManager.renameChannel(token, acc.email, channelId, newName)
+            }.onSuccess { ws ->
+                _uiState.update { it.copy(messagesWorkspace = ws) }
+                showToast("Renamed to #$newName")
+            }.onFailure { err ->
+                showToast(err.message ?: "Rename failed")
+            }
+        }
+    }
+
+    fun setDefaultMessageChannel(channelId: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                messagesManager.setDefaultChannel(token, acc.email, channelId)
+            }.onSuccess { ws ->
+                _uiState.update { it.copy(messagesWorkspace = ws) }
+                showToast("Default channel updated")
+            }.onFailure { err ->
+                showToast(err.message ?: "Update failed")
+            }
+        }
+    }
+
+    fun deleteMessageChannel(channelId: String) {
+        val acc = _uiState.value.activeAccount ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = validTokenFor(acc)
+                messagesManager.deleteChannel(token, acc.email, channelId)
+            }.onSuccess { ws ->
+                _uiState.update { state ->
+                    state.copy(
+                        messagesWorkspace = ws,
+                        activeChannelId = if (state.activeChannelId == channelId) ws.defaultChannelId else state.activeChannelId
+                    )
+                }
+                showToast("Channel deleted")
+            }.onFailure { err ->
+                showToast(err.message ?: "Delete channel failed")
+            }
+        }
+    }
+
+    fun downloadMessageAttachment(fileId: String, fileName: String, mime: String, size: Long) {
+        val acc = _uiState.value.activeAccount ?: return
+        viewModelScope.launch {
+            val tid = UUID.randomUUID().toString()
+            upsertTransfer(TransferItem(tid, "download", fileName, 0L, size, "active", "Downloading...", System.currentTimeMillis()))
+            runCatching {
+                val token = validTokenFor(acc)
+                driveClient.downloadToPublicDownloads(
+                    context = getApplication(),
+                    accessToken = token,
+                    fileId = fileId,
+                    fileName = fileName,
+                    mimeType = mime,
+                    totalBytes = size,
+                    onProgress = { done, total ->
+                        updateTransferProgress(tid, fileName, done, total, "Downloading...")
+                    }
+                )
+            }.onSuccess {
+                completeTransfer(tid, fileName, "Saved to Downloads")
+                showToast("Saved $fileName to Downloads")
+            }.onFailure { err ->
+                failTransfer(tid, err.message ?: "Download failed")
+                showToast("Download failed: ${err.message}")
+            }
         }
     }
 }

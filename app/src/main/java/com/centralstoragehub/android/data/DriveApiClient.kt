@@ -28,7 +28,9 @@ class DriveApiClient(private val http: OkHttpClient) {
         const val DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3"
         const val FOLDER_MIME = "application/vnd.google-apps.folder"
         const val STORE_FOLDER_NAME = ".CentralAppStore"
-        const val CHUNK_SIZE = 2 * 1024 * 1024 // 2 MiB low-RAM chunked upload
+        const val MESSAGES_FOLDER_NAME = ".CentralHubMessages"
+        const val CHUNK_SIZE = 4 * 1024 * 1024 // 4 MiB fast chunked upload
+        const val MULTIPART_FAST_LIMIT = 5L * 1024L * 1024L // 5 MiB single-request multipart
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 
@@ -177,8 +179,10 @@ class DriveApiClient(private val http: OkHttpClient) {
                 val f = files.getJSONObject(i)
                 val name = f.optString("name")
                 val props = f.optJSONObject("appProperties")
-                // Keep hidden .CentralAppStore completely invisible in Files mode
-                if (name == STORE_FOLDER_NAME || props?.optString("central_app_store") == "true") {
+                // Keep hidden .CentralAppStore & .CentralHubMessages completely invisible in Files mode
+                if (name == STORE_FOLDER_NAME || props?.optString("central_app_store") == "true"
+                    || name == MESSAGES_FOLDER_NAME || props?.optString("central_hub_messages") == "true"
+                ) {
                     continue
                 }
                 val mime = f.optString("mimeType")
@@ -292,6 +296,148 @@ class DriveApiClient(private val http: OkHttpClient) {
                 throw IllegalStateException("Trash failed: ${resp.body?.string().orEmpty()}")
             }
         }
+    }
+
+    data class UploadedFileMeta(
+        val id: String,
+        val name: String,
+        val size: Long,
+        val mimeType: String
+    )
+
+    /**
+     * Uploads an Android content:// Uri returning its Drive file ID & metadata.
+     * Uses single-request uploadType=multipart for files <= 5 MiB (2x faster), falling back to chunked resumable upload.
+     */
+    suspend fun uploadUriWithMeta(
+        context: Context,
+        accessToken: String,
+        parentId: String,
+        uri: Uri,
+        onProgress: (bytesDone: Long, totalBytes: Long, fileName: String) -> Unit
+    ): UploadedFileMeta = withContext(Dispatchers.IO) {
+        val (fileName, fileSize) = queryUriNameAndSize(context, uri)
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+
+        if (fileSize in 1L..MULTIPART_FAST_LIMIT) {
+            onProgress(0L, fileSize, fileName)
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Cannot read selected file.")
+            val boundary = "shipdeck_mp_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+            val metaJson = JSONObject().apply {
+                put("name", fileName)
+                put("parents", JSONArray(listOf(parentId)))
+            }.toString()
+
+            val baos = java.io.ByteArrayOutputStream(bytes.size + metaJson.length() + 256)
+            baos.write("--$boundary\r\n".toByteArray())
+            baos.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
+            baos.write(metaJson.toByteArray(Charsets.UTF_8))
+            baos.write("\r\n--$boundary\r\n".toByteArray())
+            baos.write("Content-Type: $mime\r\n\r\n".toByteArray())
+            baos.write(bytes)
+            baos.write("\r\n--$boundary--\r\n".toByteArray())
+
+            val mpReq = Request.Builder()
+                .url("$DRIVE_UPLOAD/files?uploadType=multipart&fields=id,name,mimeType,size")
+                .header("Authorization", "Bearer $accessToken")
+                .post(baos.toByteArray().toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+                .build()
+
+            http.newCall(mpReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Upload failed (${resp.code}): $body")
+                val f = JSONObject(body)
+                val finalSize = f.optString("size", fileSize.toString()).toLongOrNull() ?: fileSize
+                onProgress(finalSize, finalSize, fileName)
+                return@withContext UploadedFileMeta(
+                    id = f.getString("id"),
+                    name = f.optString("name", fileName),
+                    size = finalSize,
+                    mimeType = f.optString("mimeType", mime)
+                )
+            }
+        }
+
+        val meta = JSONObject().apply {
+            put("name", fileName)
+            put("parents", JSONArray(listOf(parentId)))
+        }
+        val initReq = Request.Builder()
+            .url("$DRIVE_UPLOAD/files?uploadType=resumable&fields=id,name,mimeType,size")
+            .header("Authorization", "Bearer $accessToken")
+            .header("X-Upload-Content-Type", mime)
+            .apply { if (fileSize > 0) header("X-Upload-Content-Length", fileSize.toString()) }
+            .post(meta.toString().toRequestBody(JSON_MEDIA))
+            .build()
+
+        val uploadUrl = http.newCall(initReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Upload init failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+            }
+            resp.header("Location") ?: throw IllegalStateException("Missing upload Location header.")
+        }
+
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Cannot read selected file.")
+
+        var lastBody = ""
+        input.use { stream ->
+            val buf = ByteArray(CHUNK_SIZE)
+            var offset = 0L
+            onProgress(0L, fileSize, fileName)
+
+            if (fileSize == 0L) {
+                val putReq = Request.Builder()
+                    .url(uploadUrl)
+                    .header("Content-Type", mime)
+                    .put(ByteArray(0).toRequestBody(mime.toMediaType()))
+                    .build()
+                http.newCall(putReq).execute().use { r ->
+                    lastBody = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) throw IllegalStateException("Upload failed (${r.code})")
+                }
+                onProgress(0L, 0L, fileName)
+            } else {
+                while (offset < fileSize) {
+                    var filled = 0
+                    val want = minOf(CHUNK_SIZE.toLong(), fileSize - offset).toInt()
+                    while (filled < want) {
+                        val read = stream.read(buf, filled, want - filled)
+                        if (read <= 0) break
+                        filled += read
+                    }
+                    if (filled == 0) break
+
+                    val endByte = offset + filled - 1
+                    val chunkBody = buf.copyOf(filled).toRequestBody(mime.toMediaType())
+                    val putReq = Request.Builder()
+                        .url(uploadUrl)
+                        .header("Content-Type", mime)
+                        .header("Content-Range", "bytes $offset-$endByte/$fileSize")
+                        .put(chunkBody)
+                        .build()
+
+                    http.newCall(putReq).execute().use { r ->
+                        val code = r.code
+                        val txt = r.body?.string().orEmpty()
+                        if (code !in listOf(200, 201, 308)) {
+                            throw IllegalStateException("Upload chunk failed ($code): $txt")
+                        }
+                        if (code == 200 || code == 201) lastBody = txt
+                    }
+                    offset += filled
+                    onProgress(offset, fileSize, fileName)
+                }
+            }
+        }
+        val f = runCatching { JSONObject(lastBody) }.getOrNull() ?: JSONObject()
+        UploadedFileMeta(
+            id = f.optString("id"),
+            name = f.optString("name", fileName),
+            size = f.optString("size", fileSize.toString()).toLongOrNull() ?: fileSize,
+            mimeType = f.optString("mimeType", mime)
+        )
     }
 
     /**
