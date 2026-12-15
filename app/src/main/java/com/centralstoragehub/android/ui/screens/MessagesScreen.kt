@@ -239,7 +239,7 @@ fun MessagesScreen(
                                 if (activeChannel.id != workspace.defaultChannelId) {
                                     DropdownMenuItem(
                                         text = { Text("Set #${activeChannel.name} as Default") },
-                                        leadingIcon = { Icon(Icons.Outlined.StarOutline, null, modifier = Modifier.size(18.dp)) },
+                                        leadingIcon = { Icon(Icons.Outlined.StarBorder, null, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             showChannelMenu = false
                                             onSetDefaultChannel(activeChannel.id)
@@ -258,7 +258,7 @@ fun MessagesScreen(
                                 if (workspace.channels.size > 1) {
                                     DropdownMenuItem(
                                         text = { Text("Delete Channel", color = HubColors.Danger) },
-                                        leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = HubColors.Danger, modifier = Modifier.size(18.dp)) },
+                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = HubColors.Danger, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             showChannelMenu = false
                                             onDeleteChannel(activeChannel.id)
@@ -430,7 +430,8 @@ fun MessagesScreen(
                                             )
                                             .padding(horizontal = 12.dp, vertical = 8.dp)
                                     ) {
-                                        if (!msg.attachmentName.isNullOrBlank()) {
+                                        val attachName = msg.attachmentName
+                                        if (!attachName.isNullOrBlank()) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -440,7 +441,7 @@ fun MessagesScreen(
                                                     .clickable(enabled = !msg.pending && !msg.attachmentFileId.isNullOrBlank()) {
                                                         onDownloadAttachment(
                                                             msg.attachmentFileId!!,
-                                                            msg.attachmentName,
+                                                            attachName,
                                                             msg.attachmentMime ?: "application/octet-stream",
                                                             msg.attachmentSize ?: 0L
                                                         )
@@ -457,7 +458,7 @@ fun MessagesScreen(
                                                 )
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = msg.attachmentName,
+                                                        text = attachName,
                                                         fontSize = 12.5.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = HubColors.TextPrimary,

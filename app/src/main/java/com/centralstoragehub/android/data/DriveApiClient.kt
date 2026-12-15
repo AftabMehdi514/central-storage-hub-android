@@ -329,7 +329,7 @@ class DriveApiClient(private val http: OkHttpClient) {
                 put("parents", JSONArray(listOf(parentId)))
             }.toString()
 
-            val baos = java.io.ByteArrayOutputStream(bytes.size + metaJson.length() + 256)
+            val baos = java.io.ByteArrayOutputStream(bytes.size + metaJson.length + 256)
             baos.write("--$boundary\r\n".toByteArray())
             baos.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
             baos.write(metaJson.toByteArray(Charsets.UTF_8))
