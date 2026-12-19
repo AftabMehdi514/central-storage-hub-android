@@ -1,7 +1,5 @@
 package com.centralstoragehub.android.ui.screens
 
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,8 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -41,6 +39,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private sealed class ChatListItem {
     data class DateHeader(val label: String) : ChatListItem()
@@ -75,24 +74,50 @@ private fun formatFileSize(bytes: Long): String {
     return "${"%.2f".format(mb / 1024.0)} GB"
 }
 
+private fun fileExtBadge(fileName: String): String {
+    val ext = fileName.substringAfterLast('.', "").uppercase(Locale.US)
+    return if (ext.isNotBlank() && ext.length <= 5 && ext != fileName.uppercase(Locale.US)) ext else "FILE"
+}
+
+private fun fileTypeIcon(fileName: String, mime: String?): ImageVector {
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+    val m = mime.orEmpty().lowercase(Locale.US)
+    return when {
+        ext in setOf("zip", "rar", "7z", "tar", "gz", "tgz") || m.contains("zip") || m.contains("compressed") || m.contains("rar") ->
+            Icons.Outlined.FolderZip
+        ext == "apk" || m.contains("android.package") ->
+            Icons.Outlined.Android
+        m.startsWith("image/") || ext in setOf("png", "jpg", "jpeg", "webp", "gif", "svg") ->
+            Icons.Outlined.Image
+        m.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm") ->
+            Icons.Outlined.Movie
+        m.startsWith("audio/") || ext in setOf("mp3", "wav", "m4a", "ogg", "flac") ->
+            Icons.Outlined.AudioFile
+        ext in setOf("pdf", "doc", "docx", "txt", "md", "csv", "xls", "xlsx", "ppt", "pptx") ->
+            Icons.Outlined.Description
+        else ->
+            Icons.Outlined.InsertDriveFile
+    }
+}
+
 @Composable
 fun MessagesScreen(
     state: HubUiState,
-    pendingAttachmentUri: Uri?,
-    onClearPendingAttachment: () -> Unit,
-    onPickAttachment: () -> Unit,
+    onComposerTextChange: (String) -> Unit,
+    onRemovePendingAttachment: (String) -> Unit,
+    onClearPendingAttachments: () -> Unit,
+    onPickAttachments: () -> Unit,
     onSelectChannel: (String) -> Unit,
     onCreateChannel: (String) -> Unit,
     onRenameChannel: (String, String) -> Unit,
     onSetDefaultChannel: (String) -> Unit,
     onDeleteChannel: (String) -> Unit,
     onRefresh: () -> Unit,
-    onSendMessage: (channelId: String, text: String, attachmentUri: Uri?) -> Unit,
+    onSendMessage: (channelId: String) -> Unit,
     onDeleteMessage: (String) -> Unit,
     onDownloadAttachment: (fileId: String, fileName: String, mime: String, size: Long) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val workspace = state.messagesWorkspace
 
@@ -134,32 +159,16 @@ fun MessagesScreen(
         }
     }
 
-    var text by remember { mutableStateOf("") }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var newChannelName by remember { mutableStateOf("") }
     var showChannelMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
 
-    val pendingAttachmentName = remember(pendingAttachmentUri) {
-        pendingAttachmentUri?.let { uri ->
-            var name: String? = null
-            runCatching {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) name = c.getString(0)
-                }
-            }
-            name ?: uri.lastPathSegment ?: "Attachment"
-        }
-    }
-
     fun triggerSend() {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() && pendingAttachmentUri == null) return
-        val uriToSend = pendingAttachmentUri
-        text = ""
-        onClearPendingAttachment()
-        onSendMessage(activeChannel.id, trimmed, uriToSend)
+        if (state.isStagingAttachments) return
+        if (state.composerText.isBlank() && state.pendingAttachments.isEmpty()) return
+        onSendMessage(activeChannel.id)
     }
 
     Column(
@@ -380,7 +389,7 @@ fun MessagesScreen(
                     Spacer(Modifier.height(8.dp))
                     Text("#${activeChannel.name} is empty", fontWeight = FontWeight.SemiBold, color = HubColors.TextPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Text("Send a note, link, or file to sync instantly with your PCs.", fontSize = 12.5.sp, color = HubColors.TextMuted)
+                    Text("Send notes, links, ZIPs, APKs, or any file to sync with your PCs.", fontSize = 12.5.sp, color = HubColors.TextMuted)
                 }
             } else {
                 LazyColumn(
@@ -436,7 +445,7 @@ fun MessagesScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(9.dp))
-                                                    .background(Color.White.copy(alpha = 0.85f))
+                                                    .background(Color.White.copy(alpha = 0.9f))
                                                     .border(0.5.dp, HubColors.BorderSubtle, RoundedCornerShape(9.dp))
                                                     .clickable(enabled = !msg.pending && !msg.attachmentFileId.isNullOrBlank()) {
                                                         onDownloadAttachment(
@@ -451,7 +460,7 @@ fun MessagesScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Icon(
-                                                    Icons.Outlined.InsertDriveFile,
+                                                    fileTypeIcon(attachName, msg.attachmentMime),
                                                     contentDescription = null,
                                                     tint = HubColors.EmeraldDark,
                                                     modifier = Modifier.size(22.dp)
@@ -465,11 +474,26 @@ fun MessagesScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    Text(
-                                                        text = if (msg.pending) "Uploading..." else formatFileSize(msg.attachmentSize ?: 0L),
-                                                        fontSize = 11.sp,
-                                                        color = HubColors.TextMuted
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = fileExtBadge(attachName),
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = HubColors.EmeraldDark,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(HubColors.EmeraldSoft)
+                                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        )
+                                                        Text(
+                                                            text = if (msg.pending) "Uploading..." else formatFileSize(msg.attachmentSize ?: 0L),
+                                                            fontSize = 11.sp,
+                                                            color = HubColors.TextMuted
+                                                        )
+                                                    }
                                                 }
                                                 if (!msg.pending && !msg.attachmentFileId.isNullOrBlank()) {
                                                     Icon(
@@ -537,7 +561,7 @@ fun MessagesScreen(
             }
         }
 
-        // WhatsApp-Style Bottom Composer
+        // WhatsApp-Style Bottom Composer with Multi-File & Share Sheet Staging
         Surface(
             color = HubColors.CardBg,
             modifier = Modifier
@@ -549,34 +573,121 @@ fun MessagesScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                if (pendingAttachmentName != null) {
+                // External Share Ready Banner
+                if (state.openedFromShare && (state.pendingAttachments.isNotEmpty() || state.composerText.isNotBlank())) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFFECFDF5))
+                            .border(0.5.dp, Color(0xFFA7F3D0), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Outlined.Share, null, tint = HubColors.EmeraldDark, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Shared to #${activeChannel.name} · Add note or tap Send",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = HubColors.EmeraldDark
+                            )
+                        }
+                        if (state.pendingAttachments.size > 1) {
+                            Text(
+                                text = "Clear all",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = HubColors.TextSecondary,
+                                modifier = Modifier.clickable { onClearPendingAttachments() }
+                            )
+                        }
+                    }
+                }
+
+                // Staging Progress Indicator (while copying large shared ZIP/video into cache)
+                if (state.isStagingAttachments) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFFF1F5F9))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Outlined.AttachFile, null, tint = HubColors.EmeraldDark, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = pendingAttachmentName,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = HubColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = onClearPendingAttachment, modifier = Modifier.size(22.dp)) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Remove", modifier = Modifier.size(15.dp))
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = HubColors.Emerald
+                        )
+                        Text(
+                            text = "Preparing shared file(s)...",
+                            fontSize = 12.sp,
+                            color = HubColors.TextSecondary
+                        )
+                    }
+                }
+
+                // Staged Attachments Strip (supports ANY file type: ZIP, RAR, 7Z, APK, PDF, media, etc.)
+                if (state.pendingAttachments.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        state.pendingAttachments.forEach { att ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color(0xFFF1F5F9))
+                                    .border(0.5.dp, HubColors.BorderSubtle, RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        fileTypeIcon(att.name, att.mimeType),
+                                        contentDescription = null,
+                                        tint = HubColors.EmeraldDark,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.name,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = HubColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${fileExtBadge(att.name)} · ${formatFileSize(att.size)}",
+                                            fontSize = 10.5.sp,
+                                            color = HubColors.TextMuted
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemovePendingAttachment(att.id) },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Remove", modifier = Modifier.size(15.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -587,18 +698,27 @@ fun MessagesScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     IconButton(
-                        onClick = onPickAttachment,
-                        enabled = state.activeAccount != null,
+                        onClick = onPickAttachments,
+                        enabled = state.activeAccount != null && !state.isStagingAttachments,
                         modifier = Modifier.size(38.dp)
                     ) {
-                        Icon(Icons.Outlined.AttachFile, contentDescription = "Attach file", tint = HubColors.TextSecondary)
+                        Icon(Icons.Outlined.AttachFile, contentDescription = "Attach any file", tint = HubColors.TextSecondary)
                     }
 
                     OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
+                        value = state.composerText,
+                        onValueChange = onComposerTextChange,
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Message #${activeChannel.name}...", fontSize = 13.5.sp) },
+                        placeholder = {
+                            Text(
+                                text = if (state.pendingAttachments.isNotEmpty()) {
+                                    "Add a caption (optional)..."
+                                } else {
+                                    "Message #${activeChannel.name}..."
+                                },
+                                fontSize = 13.5.sp
+                            )
+                        },
                         maxLines = 4,
                         enabled = state.activeAccount != null,
                         shape = RoundedCornerShape(22.dp),
@@ -612,7 +732,9 @@ fun MessagesScreen(
                         )
                     )
 
-                    val canSend = state.activeAccount != null && (text.isNotBlank() || pendingAttachmentUri != null)
+                    val canSend = state.activeAccount != null
+                        && !state.isStagingAttachments
+                        && (state.composerText.isNotBlank() || state.pendingAttachments.isNotEmpty())
                     Box(
                         modifier = Modifier
                             .size(40.dp)

@@ -104,6 +104,15 @@ data class MessagesWorkspace(
     val messages: List<HubMessage> = emptyList()
 )
 
+data class PendingAttachment(
+    val id: String,
+    val name: String,
+    val size: Long,
+    val mimeType: String,
+    val localFilePath: String,
+    val fromExternalShare: Boolean = false
+)
+
 data class TransferItem(
     val id: String,
     val kind: String, // "upload" | "download"

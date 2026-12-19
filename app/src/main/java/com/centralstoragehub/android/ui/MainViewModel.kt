@@ -2,6 +2,8 @@ package com.centralstoragehub.android.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.centralstoragehub.android.data.AppStoreManager
@@ -10,12 +12,16 @@ import com.centralstoragehub.android.data.DriveApiClient
 import com.centralstoragehub.android.data.MessagesManager
 import com.centralstoragehub.android.data.OAuthManager
 import com.centralstoragehub.android.model.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import java.io.File
+import java.io.FileOutputStream
 import java.time.Instant
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -37,10 +43,14 @@ data class HubUiState(
     val isLoadingFiles: Boolean = false,
     val isConnectingDrive: Boolean = false,
 
-    // Messages v2
+    // Messages v2 + Universal Share Receiver
     val messagesWorkspace: MessagesWorkspace = MessagesWorkspace(),
     val activeChannelId: String = "general",
     val isLoadingMessages: Boolean = false,
+    val composerText: String = "",
+    val pendingAttachments: List<PendingAttachment> = emptyList(),
+    val isStagingAttachments: Boolean = false,
+    val openedFromShare: Boolean = false,
 
     // App Store
     val storeCatalog: StoreCatalog = StoreCatalog(),
@@ -112,12 +122,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             breadcrumbs = initialCrumbs,
             canInstallApks = canInstall
         )
-        addLog("info", "ShipDeck Mobile ready", "Using native Drive API v3 & Vivo-safe APK provider.")
+        addLog("info", "ShipDeck Mobile ready", "Universal Share Sheet + Multi-Channel Messages active.")
+        cleanupStaleStagedFiles()
 
         if (defaultAcc != null) {
             refreshCurrentFolder()
             refreshStoreCatalog()
             refreshMessages()
+        }
+    }
+
+    private fun cleanupStaleStagedFiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dir = File(getApplication<Application>().cacheDir, "staged_attachments")
+                val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+                dir.listFiles()?.forEach { f ->
+                    if (f.lastModified() < cutoff) f.delete()
+                }
+            }
         }
     }
 
@@ -134,7 +157,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshStoreCatalog()
         }
         if (tab == MainTab.MESSAGES && _uiState.value.activeAccount != null) {
-            _uiState.update { it.copy(activeChannelId = it.messagesWorkspace.defaultChannelId) }
+            _uiState.update {
+                val keepCh = if (it.messagesWorkspace.channels.any { c -> c.id == it.activeChannelId }) {
+                    it.activeChannelId
+                } else {
+                    it.messagesWorkspace.defaultChannelId
+                }
+                it.copy(activeChannelId = keepCh)
+            }
             refreshMessages()
         }
     }
@@ -595,7 +625,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         updateTransferProgress(transferId, name, done, total, "Uploading to Drive")
                     }
                     completeTransfer(transferId, uploadedName, "Uploaded")
-                    addLog("success", "Uploaded $uploadedName", "2 MiB chunked upload complete.")
+                    addLog("success", "Uploaded $uploadedName", "Chunked upload complete.")
                     refreshCurrentFolder()
                 }.onFailure { err ->
                     failTransfer(transferId, err.message ?: "Upload failed")
@@ -695,7 +725,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun installStoreApk(app: StoreApp, release: StoreRelease) {
         val ctx = getApplication<Application>()
         if (!storeManager.canInstallApks(ctx)) {
-            showToast("Enable 'Install unknown apps' for Central Storage Hub first.")
+            showToast("Enable 'Install unknown apps' for ShipDeck first.")
             storeManager.openInstallPermissionSettings(ctx)
             return
         }
@@ -813,6 +843,167 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Universal Share Sheet Receiver & Attachment Staging ---
+
+    fun setComposerText(text: String) {
+        _uiState.update { it.copy(composerText = text) }
+    }
+
+    fun handleIncomingShare(uris: List<Uri>, sharedText: String?) {
+        _uiState.update { state ->
+            val nextText = if (!sharedText.isNullOrBlank()) {
+                if (state.composerText.isBlank()) sharedText else "${state.composerText}\n$sharedText"
+            } else {
+                state.composerText
+            }
+            state.copy(
+                currentTab = MainTab.MESSAGES,
+                composerText = nextText,
+                openedFromShare = true
+            )
+        }
+        if (_uiState.value.activeAccount != null) {
+            refreshMessages()
+        }
+        if (uris.isNotEmpty()) {
+            stageUrisInternal(uris, fromExternalShare = true)
+        } else if (!sharedText.isNullOrBlank()) {
+            showToast("Shared text ready — pick a channel & tap Send")
+        }
+    }
+
+    fun stagePickedAttachments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        stageUrisInternal(uris, fromExternalShare = false)
+    }
+
+    private fun stageUrisInternal(uris: List<Uri>, fromExternalShare: Boolean) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isStagingAttachments = true) }
+            val staged = mutableListOf<PendingAttachment>()
+            var failCount = 0
+
+            withContext(Dispatchers.IO) {
+                val cacheDir = File(ctx.cacheDir, "staged_attachments").apply { mkdirs() }
+                for (uri in uris) {
+                    val result = runCatching {
+                        val rawMime = runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
+                        var displayName = extractDisplayName(ctx, uri, rawMime)
+                        val resolvedMime = DriveApiClient.resolveMimeType(displayName, rawMime)
+
+                        // If filename had no extension but MIME is known, append extension so desktop/phone recognize it
+                        if (!displayName.contains('.') && resolvedMime != "application/octet-stream") {
+                            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime)
+                            if (!ext.isNullOrBlank()) {
+                                displayName = "$displayName.$ext"
+                            }
+                        }
+
+                        val safeDiskName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+                        val id = UUID.randomUUID().toString()
+                        val destFile = File(cacheDir, "${id.take(8)}_$safeDiskName")
+
+                        val input = ctx.contentResolver.openInputStream(uri)
+                            ?: if (uri.scheme == "file" && uri.path != null) File(uri.path!!).inputStream()
+                            else throw IllegalStateException("Cannot open shared file stream.")
+
+                        input.use { ins ->
+                            FileOutputStream(destFile).use { outs ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    outs.write(buf, 0, n)
+                                }
+                                outs.flush()
+                            }
+                        }
+
+                        PendingAttachment(
+                            id = id,
+                            name = displayName,
+                            size = destFile.length(),
+                            mimeType = resolvedMime,
+                            localFilePath = destFile.absolutePath,
+                            fromExternalShare = fromExternalShare
+                        )
+                    }
+                    result.onSuccess { staged.add(it) }
+                    result.onFailure { err ->
+                        failCount++
+                        addLog("error", "Could not stage file", err.message ?: uri.toString())
+                    }
+                }
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    pendingAttachments = state.pendingAttachments + staged,
+                    isStagingAttachments = false
+                )
+            }
+
+            if (staged.isNotEmpty()) {
+                val label = if (staged.size == 1) staged.first().name else "${staged.size} files"
+                if (fromExternalShare) {
+                    showToast("Attached $label — pick a channel & tap Send")
+                }
+                addLog("info", "Staged attachment(s)", "Ready to send: ${staged.joinToString { it.name }}")
+            } else if (failCount > 0) {
+                showToast("Could not read shared file ($failCount failed)")
+            }
+        }
+    }
+
+    private fun extractDisplayName(ctx: Application, uri: Uri, rawMime: String?): String {
+        var name: String? = null
+        runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val v = c.getString(0)
+                    if (!v.isNullOrBlank()) name = v
+                }
+            }
+        }
+        if (name.isNullOrBlank()) {
+            val seg = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+            if (!seg.isNullOrBlank()) name = seg
+        }
+        if (name.isNullOrBlank()) {
+            val ext = rawMime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            name = if (!ext.isNullOrBlank()) "shared_${System.currentTimeMillis()}.$ext"
+            else "shared_${System.currentTimeMillis()}.bin"
+        }
+        return name!!.trim()
+    }
+
+    fun removePendingAttachment(attachmentId: String) {
+        val target = _uiState.value.pendingAttachments.firstOrNull { it.id == attachmentId }
+        _uiState.update { state ->
+            val remaining = state.pendingAttachments.filterNot { it.id == attachmentId }
+            state.copy(
+                pendingAttachments = remaining,
+                openedFromShare = if (remaining.isEmpty() && state.composerText.isBlank()) false else state.openedFromShare
+            )
+        }
+        if (target != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { File(target.localFilePath).delete() }
+            }
+        }
+    }
+
+    fun clearPendingAttachments() {
+        val toDelete = _uiState.value.pendingAttachments
+        _uiState.update { it.copy(pendingAttachments = emptyList(), openedFromShare = false) }
+        if (toDelete.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                toDelete.forEach { runCatching { File(it.localFilePath).delete() } }
+            }
+        }
+    }
+
     // --- Multi-Channel Messages (Drive-Powered, Optimistic UI) ---
 
     fun selectMessageChannel(channelId: String) {
@@ -842,61 +1033,151 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendMessage(channelId: String, text: String, attachmentUri: Uri?) {
+    fun sendMessage(channelId: String) {
         val acc = _uiState.value.activeAccount ?: return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() && attachmentUri == null) return
+        val trimmed = _uiState.value.composerText.trim()
+        val attachments = _uiState.value.pendingAttachments
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
 
-        val tempId = "pending-${UUID.randomUUID()}"
-        val optimistic = HubMessage(
-            id = tempId,
-            channelId = channelId,
-            text = trimmed,
-            createdAt = Instant.now().toString(),
-            deviceName = android.os.Build.MODEL ?: "Phone",
-            attachmentName = if (attachmentUri != null) "Uploading file..." else null,
-            pending = true
-        )
+        // Clear composer immediately for snappy WhatsApp-style feel
+        _uiState.update {
+            it.copy(
+                composerText = "",
+                pendingAttachments = emptyList(),
+                openedFromShare = false
+            )
+        }
+
+        val deviceName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Phone"
+
+        if (attachments.isEmpty()) {
+            // Text-only message
+            val tempId = "pending-${UUID.randomUUID()}"
+            val optimistic = HubMessage(
+                id = tempId,
+                channelId = channelId,
+                text = trimmed,
+                createdAt = Instant.now().toString(),
+                deviceName = deviceName,
+                pending = true
+            )
+            _uiState.update { state ->
+                state.copy(
+                    messagesWorkspace = state.messagesWorkspace.copy(
+                        messages = state.messagesWorkspace.messages + optimistic
+                    )
+                )
+            }
+            viewModelScope.launch {
+                runCatching {
+                    val token = validTokenFor(acc)
+                    messagesManager.sendMessageWithAttachment(
+                        accessToken = token,
+                        accountEmail = acc.email,
+                        channelId = channelId,
+                        text = trimmed,
+                        attachment = null,
+                        onProgress = { _, _, _ -> }
+                    )
+                }.onSuccess { ws ->
+                    _uiState.update { it.copy(messagesWorkspace = ws) }
+                }.onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            messagesWorkspace = state.messagesWorkspace.copy(
+                                messages = state.messagesWorkspace.messages.filterNot { it.id == tempId }
+                            )
+                        )
+                    }
+                    addLog("error", "Send message failed", err.message ?: "Unknown error")
+                    showToast("Send failed: ${err.message}")
+                }
+            }
+            return
+        }
+
+        // One or more attachments (first message carries optional caption text)
+        val pendingPairs = attachments.mapIndexed { idx, att ->
+            val tempId = "pending-${UUID.randomUUID()}"
+            val caption = if (idx == 0) trimmed else ""
+            val optimistic = HubMessage(
+                id = tempId,
+                channelId = channelId,
+                text = caption,
+                createdAt = Instant.now().toString(),
+                deviceName = deviceName,
+                attachmentName = att.name,
+                attachmentSize = att.size,
+                attachmentMime = att.mimeType,
+                pending = true
+            )
+            Triple(tempId, caption, att) to optimistic
+        }
+
         _uiState.update { state ->
             state.copy(
                 messagesWorkspace = state.messagesWorkspace.copy(
-                    messages = state.messagesWorkspace.messages + optimistic
+                    messages = state.messagesWorkspace.messages + pendingPairs.map { it.second }
                 )
             )
         }
 
         viewModelScope.launch {
-            val transferId = UUID.randomUUID().toString()
-            if (attachmentUri != null) {
-                upsertTransfer(TransferItem(transferId, "upload", "Uploading attachment...", 0L, 0L, "active", "Uploading...", System.currentTimeMillis()))
-            }
-            runCatching {
-                val token = validTokenFor(acc)
-                messagesManager.sendMessage(
-                    context = getApplication(),
-                    accessToken = token,
-                    accountEmail = acc.email,
-                    channelId = channelId,
-                    text = trimmed,
-                    attachmentUri = attachmentUri,
-                    onProgress = { done, total, name ->
-                        updateTransferProgress(transferId, name, done, total, "Uploading...")
-                    }
-                )
-            }.onSuccess { ws ->
-                if (attachmentUri != null) completeTransfer(transferId, "Attachment", "Sent")
-                _uiState.update { it.copy(messagesWorkspace = ws) }
-            }.onFailure { err ->
-                if (attachmentUri != null) failTransfer(transferId, err.message ?: "Failed")
-                _uiState.update { state ->
-                    state.copy(
-                        messagesWorkspace = state.messagesWorkspace.copy(
-                            messages = state.messagesWorkspace.messages.filterNot { it.id == tempId }
-                        )
+            val remainingTempIds = pendingPairs.map { it.first.first }.toMutableSet()
+            for ((meta, _) in pendingPairs) {
+                val (tempId, caption, att) = meta
+                val transferId = UUID.randomUUID().toString()
+                upsertTransfer(
+                    TransferItem(
+                        id = transferId,
+                        kind = "upload",
+                        fileName = att.name,
+                        bytesDone = 0L,
+                        totalBytes = att.size,
+                        status = "active",
+                        message = "Sending to Messages",
+                        startedAtMs = System.currentTimeMillis()
                     )
+                )
+                try {
+                    val token = validTokenFor(acc)
+                    val ws = messagesManager.sendMessageWithAttachment(
+                        accessToken = token,
+                        accountEmail = acc.email,
+                        channelId = channelId,
+                        text = caption,
+                        attachment = att,
+                        onProgress = { done, total, name ->
+                            updateTransferProgress(transferId, name, done, total, "Sending to Messages")
+                        }
+                    )
+                    completeTransfer(transferId, att.name, "Sent")
+                    remainingTempIds.remove(tempId)
+                    // Keep any still-uploading optimistic bubbles visible while updating real workspace
+                    val stillPending = _uiState.value.messagesWorkspace.messages.filter { it.id in remainingTempIds }
+                    _uiState.update {
+                        it.copy(
+                            messagesWorkspace = ws.copy(messages = ws.messages + stillPending)
+                        )
+                    }
+                    addLog("success", "Sent ${att.name}", "Synced to #$channelId (${att.mimeType})")
+                } catch (err: Exception) {
+                    failTransfer(transferId, err.message ?: "Failed")
+                    remainingTempIds.remove(tempId)
+                    _uiState.update { state ->
+                        state.copy(
+                            messagesWorkspace = state.messagesWorkspace.copy(
+                                messages = state.messagesWorkspace.messages.filterNot { it.id == tempId }
+                            )
+                        )
+                    }
+                    addLog("error", "Send failed: ${att.name}", err.message ?: "Unknown error")
+                    showToast("Send failed (${att.name}): ${err.message}")
+                } finally {
+                    withContext(Dispatchers.IO) {
+                        runCatching { File(att.localFilePath).delete() }
+                    }
                 }
-                addLog("error", "Send message failed", err.message ?: "Unknown error")
-                showToast("Send failed: ${err.message}")
             }
         }
     }
@@ -1014,7 +1295,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }.onSuccess {
                 completeTransfer(tid, fileName, "Saved to Downloads")
-                showToast("Saved $fileName to Downloads")
+                showToast("Saved $fileName to Downloads/CentralHub")
             }.onFailure { err ->
                 failTransfer(tid, err.message ?: "Download failed")
                 showToast("Download failed: ${err.message}")

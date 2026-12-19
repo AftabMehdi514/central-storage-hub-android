@@ -6,6 +6,7 @@ import android.os.Build
 import com.centralstoragehub.android.model.HubMessage
 import com.centralstoragehub.android.model.MessageChannel
 import com.centralstoragehub.android.model.MessagesWorkspace
+import com.centralstoragehub.android.model.PendingAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,6 +16,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -291,6 +293,72 @@ class MessagesManager(
 
     suspend fun listMessages(accessToken: String, accountEmail: String): MessagesWorkspace =
         fetchWorkspaceFromDrive(accessToken, accountEmail).workspace
+
+    suspend fun sendMessageWithAttachment(
+        accessToken: String,
+        accountEmail: String,
+        channelId: String,
+        text: String,
+        attachment: PendingAttachment?,
+        onProgress: (bytesDone: Long, totalBytes: Long, fileName: String) -> Unit
+    ): MessagesWorkspace = withContext(Dispatchers.IO) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() && attachment == null) {
+            throw IllegalArgumentException("Enter a message or attach a file.")
+        }
+        val cache = getOrLoadCache(accessToken, accountEmail)
+        val targetCh = if (channelId.isNotBlank() && cache.workspace.channels.any { it.id == channelId }) {
+            channelId
+        } else {
+            cache.workspace.defaultChannelId
+        }
+
+        var attachId: String? = null
+        var attachName: String? = null
+        var attachSize: Long? = null
+        var attachMime: String? = null
+
+        if (attachment != null) {
+            val localFile = File(attachment.localFilePath)
+            if (!localFile.exists()) {
+                throw IllegalStateException("Staged attachment file is missing. Please re-attach.")
+            }
+            val attachFolder = ensureAttachmentsFolder(accessToken, cache)
+            val uploaded = driveClient.uploadLocalFileWithMeta(
+                accessToken = accessToken,
+                parentId = attachFolder,
+                file = localFile,
+                fileName = attachment.name,
+                mimeType = attachment.mimeType,
+                onProgress = onProgress
+            )
+            attachId = uploaded.id
+            attachName = uploaded.name
+            attachSize = uploaded.size
+            attachMime = uploaded.mimeType
+        }
+
+        val device = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+        val msg = HubMessage(
+            id = UUID.randomUUID().toString(),
+            channelId = targetCh,
+            text = trimmed,
+            createdAt = Instant.now().toString(),
+            deviceName = device,
+            attachmentFileId = attachId,
+            attachmentName = attachName,
+            attachmentSize = attachSize,
+            attachmentMime = attachMime
+        )
+
+        val nextMsgs = (cache.workspace.messages + msg).takeLast(800)
+        cache.workspace = cache.workspace.copy(
+            updatedAt = Instant.now().toString(),
+            messages = nextMsgs
+        )
+        writeWorkspace(accessToken, cache)
+        cache.workspace
+    }
 
     suspend fun sendMessage(
         context: Context,

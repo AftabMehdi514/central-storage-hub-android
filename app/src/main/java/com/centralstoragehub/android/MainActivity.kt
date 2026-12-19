@@ -1,7 +1,9 @@
 package com.centralstoragehub.android
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -47,6 +49,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE)
         )
 
+        if (savedInstanceState == null) {
+            handleIncomingShareIntent(intent)
+        }
+
         setContent {
             CentralHubTheme {
                 CentralHubRoot(viewModel = viewModel)
@@ -54,9 +60,64 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.onResumeRefresh()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+
+        val uris = LinkedHashSet<Uri>()
+
+        if (action == Intent.ACTION_SEND) {
+            val singleUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (singleUri != null) uris.add(singleUri)
+        } else {
+            val multiUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            multiUris?.forEach { if (it != null) uris.add(it) }
+        }
+
+        // ClipData fallback (used by Google Files, WhatsApp, Gallery, and many OEM file managers)
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        }
+
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        val combinedText = when {
+            sharedSubject.isNotEmpty() && sharedText.isNotEmpty() && !sharedText.contains(sharedSubject) ->
+                "$sharedSubject\n$sharedText"
+            sharedText.isNotEmpty() -> sharedText
+            sharedSubject.isNotEmpty() && uris.isEmpty() -> sharedSubject
+            else -> ""
+        }
+
+        if (uris.isNotEmpty() || combinedText.isNotEmpty()) {
+            viewModel.handleIncomingShare(uris.toList(), combinedText)
+            // Consume so rotation/re-resume doesn't re-stage the same share
+            intent.action = Intent.ACTION_MAIN
+        }
     }
 }
 
@@ -73,12 +134,11 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
         }
     }
 
-    var pendingMessageAttachment by remember { mutableStateOf<Uri?>(null) }
     val messageAttachmentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            pendingMessageAttachment = uri
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.stagePickedAttachments(uris)
         }
     }
 
@@ -119,7 +179,20 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
                     NavigationBarItem(
                         selected = state.currentTab == MainTab.MESSAGES,
                         onClick = { viewModel.selectTab(MainTab.MESSAGES) },
-                        icon = { Icon(Icons.Outlined.Forum, contentDescription = "Messages") },
+                        icon = {
+                            Box {
+                                Icon(Icons.Outlined.Forum, contentDescription = "Messages")
+                                if (state.pendingAttachments.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(HubColors.Emerald)
+                                            .align(Alignment.TopEnd)
+                                    )
+                                }
+                            }
+                        },
                         label = { Text("Messages") },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = HubColors.Obsidian,
@@ -203,9 +276,10 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
 
                 MainTab.MESSAGES -> MessagesScreen(
                     state = state,
-                    pendingAttachmentUri = pendingMessageAttachment,
-                    onClearPendingAttachment = { pendingMessageAttachment = null },
-                    onPickAttachment = { messageAttachmentLauncher.launch(arrayOf("*/*")) },
+                    onComposerTextChange = viewModel::setComposerText,
+                    onRemovePendingAttachment = viewModel::removePendingAttachment,
+                    onClearPendingAttachments = viewModel::clearPendingAttachments,
+                    onPickAttachments = { messageAttachmentLauncher.launch(arrayOf("*/*")) },
                     onSelectChannel = viewModel::selectMessageChannel,
                     onCreateChannel = viewModel::createMessageChannel,
                     onRenameChannel = viewModel::renameMessageChannel,

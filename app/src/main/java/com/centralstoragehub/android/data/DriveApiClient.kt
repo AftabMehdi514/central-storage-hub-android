@@ -7,19 +7,24 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import com.centralstoragehub.android.model.DriveFileItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.util.Locale
 
 class DriveApiClient(private val http: OkHttpClient) {
 
@@ -32,6 +37,76 @@ class DriveApiClient(private val http: OkHttpClient) {
         const val CHUNK_SIZE = 4 * 1024 * 1024 // 4 MiB fast chunked upload
         const val MULTIPART_FAST_LIMIT = 5L * 1024L * 1024L // 5 MiB single-request multipart
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_MEDIA = "application/octet-stream".toMediaType()
+
+        private val EXTRA_MIME_BY_EXT = mapOf(
+            "zip" to "application/zip",
+            "rar" to "application/vnd.rar",
+            "7z" to "application/x-7z-compressed",
+            "tar" to "application/x-tar",
+            "gz" to "application/gzip",
+            "tgz" to "application/gzip",
+            "apk" to "application/vnd.android.package-archive",
+            "pdf" to "application/pdf",
+            "json" to "application/json",
+            "md" to "text/markdown",
+            "csv" to "text/csv",
+            "txt" to "text/plain",
+            "xml" to "application/xml",
+            "doc" to "application/msword",
+            "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" to "application/vnd.ms-excel",
+            "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" to "application/vnd.ms-powerpoint",
+            "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "mp4" to "video/mp4",
+            "mkv" to "video/x-matroska",
+            "mp3" to "audio/mpeg",
+            "wav" to "audio/wav",
+            "m4a" to "audio/mp4",
+            "ogg" to "audio/ogg",
+            "png" to "image/png",
+            "jpg" to "image/jpeg",
+            "jpeg" to "image/jpeg",
+            "webp" to "image/webp",
+            "gif" to "image/gif",
+            "svg" to "image/svg+xml",
+            "exe" to "application/octet-stream",
+            "msi" to "application/octet-stream",
+            "bin" to "application/octet-stream",
+            "iso" to "application/octet-stream"
+        )
+
+        fun resolveMimeType(fileName: String, rawMime: String?): String {
+            val cleaned = rawMime?.trim()?.substringBefore(';')?.trim().orEmpty()
+            if (cleaned.isNotEmpty()
+                && cleaned != "*/*"
+                && !cleaned.endsWith("/*")
+                && cleaned != "application/octet-stream"
+                && cleaned.contains('/')
+                && cleaned.toMediaTypeOrNull() != null
+            ) {
+                return cleaned
+            }
+            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext.isNotEmpty()) {
+                EXTRA_MIME_BY_EXT[ext]?.let { return it }
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?.takeIf { it.isNotBlank() && it.toMediaTypeOrNull() != null }
+                    ?.let { return it }
+            }
+            return if (cleaned.isNotEmpty() && cleaned != "*/*" && cleaned.toMediaTypeOrNull() != null) {
+                cleaned
+            } else {
+                "application/octet-stream"
+            }
+        }
+
+        fun safeMediaType(mime: String?): MediaType {
+            val cleaned = mime?.trim().orEmpty()
+            if (cleaned.isEmpty() || cleaned == "*/*") return OCTET_MEDIA
+            return cleaned.toMediaTypeOrNull() ?: OCTET_MEDIA
+        }
     }
 
     data class AboutInfo(
@@ -306,6 +381,140 @@ class DriveApiClient(private val http: OkHttpClient) {
     )
 
     /**
+     * Uploads a local cached File of ANY type (ZIP, RAR, 7Z, APK, PDF, media, binary, etc.)
+     * using 5 MiB fast multipart or 4 MiB chunked resumable upload.
+     * Never fails on unknown MIME types or FileProvider size bugs.
+     */
+    suspend fun uploadLocalFileWithMeta(
+        accessToken: String,
+        parentId: String,
+        file: File,
+        fileName: String,
+        mimeType: String,
+        onProgress: (bytesDone: Long, totalBytes: Long, fileName: String) -> Unit
+    ): UploadedFileMeta = withContext(Dispatchers.IO) {
+        val fileSize = file.length()
+        val mime = resolveMimeType(fileName, mimeType)
+        val mediaType = safeMediaType(mime)
+
+        if (fileSize in 1L..MULTIPART_FAST_LIMIT) {
+            onProgress(0L, fileSize, fileName)
+            val bytes = file.readBytes()
+            val boundary = "shipdeck_mp_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+            val metaJson = JSONObject().apply {
+                put("name", fileName)
+                put("parents", JSONArray(listOf(parentId)))
+            }.toString()
+
+            val baos = java.io.ByteArrayOutputStream(bytes.size + metaJson.length + 256)
+            baos.write("--$boundary\r\n".toByteArray())
+            baos.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
+            baos.write(metaJson.toByteArray(Charsets.UTF_8))
+            baos.write("\r\n--$boundary\r\n".toByteArray())
+            baos.write("Content-Type: $mime\r\n\r\n".toByteArray())
+            baos.write(bytes)
+            baos.write("\r\n--$boundary--\r\n".toByteArray())
+
+            val mpReq = Request.Builder()
+                .url("$DRIVE_UPLOAD/files?uploadType=multipart&fields=id,name,mimeType,size")
+                .header("Authorization", "Bearer $accessToken")
+                .post(baos.toByteArray().toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+                .build()
+
+            http.newCall(mpReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Upload failed (${resp.code}): $body")
+                val f = JSONObject(body)
+                val finalSize = f.optString("size", fileSize.toString()).toLongOrNull() ?: fileSize
+                onProgress(finalSize, finalSize, fileName)
+                return@withContext UploadedFileMeta(
+                    id = f.getString("id"),
+                    name = f.optString("name", fileName),
+                    size = finalSize,
+                    mimeType = f.optString("mimeType", mime)
+                )
+            }
+        }
+
+        val meta = JSONObject().apply {
+            put("name", fileName)
+            put("parents", JSONArray(listOf(parentId)))
+        }
+        val initReq = Request.Builder()
+            .url("$DRIVE_UPLOAD/files?uploadType=resumable&fields=id,name,mimeType,size")
+            .header("Authorization", "Bearer $accessToken")
+            .header("X-Upload-Content-Type", mime)
+            .apply { if (fileSize > 0) header("X-Upload-Content-Length", fileSize.toString()) }
+            .post(meta.toString().toRequestBody(JSON_MEDIA))
+            .build()
+
+        val uploadUrl = http.newCall(initReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Upload init failed (${resp.code}): ${resp.body?.string().orEmpty()}")
+            }
+            resp.header("Location") ?: throw IllegalStateException("Missing upload Location header.")
+        }
+
+        var lastBody = ""
+        FileInputStream(file).use { stream ->
+            val buf = ByteArray(CHUNK_SIZE)
+            var offset = 0L
+            onProgress(0L, fileSize, fileName)
+
+            if (fileSize == 0L) {
+                val putReq = Request.Builder()
+                    .url(uploadUrl)
+                    .header("Content-Type", mime)
+                    .put(ByteArray(0).toRequestBody(mediaType))
+                    .build()
+                http.newCall(putReq).execute().use { r ->
+                    lastBody = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) throw IllegalStateException("Upload failed (${r.code})")
+                }
+                onProgress(0L, 0L, fileName)
+            } else {
+                while (offset < fileSize) {
+                    var filled = 0
+                    val want = minOf(CHUNK_SIZE.toLong(), fileSize - offset).toInt()
+                    while (filled < want) {
+                        val read = stream.read(buf, filled, want - filled)
+                        if (read <= 0) break
+                        filled += read
+                    }
+                    if (filled == 0) break
+
+                    val endByte = offset + filled - 1
+                    val chunkBody = buf.copyOf(filled).toRequestBody(mediaType)
+                    val putReq = Request.Builder()
+                        .url(uploadUrl)
+                        .header("Content-Type", mime)
+                        .header("Content-Range", "bytes $offset-$endByte/$fileSize")
+                        .put(chunkBody)
+                        .build()
+
+                    http.newCall(putReq).execute().use { r ->
+                        val code = r.code
+                        val txt = r.body?.string().orEmpty()
+                        if (code !in listOf(200, 201, 308)) {
+                            throw IllegalStateException("Upload chunk failed ($code): $txt")
+                        }
+                        if (code == 200 || code == 201) lastBody = txt
+                    }
+                    offset += filled
+                    onProgress(offset, fileSize, fileName)
+                }
+            }
+        }
+        val f = runCatching { JSONObject(lastBody) }.getOrNull() ?: JSONObject()
+        UploadedFileMeta(
+            id = f.optString("id"),
+            name = f.optString("name", fileName),
+            size = f.optString("size", fileSize.toString()).toLongOrNull() ?: fileSize,
+            mimeType = f.optString("mimeType", mime)
+        )
+    }
+
+    /**
      * Uploads an Android content:// Uri returning its Drive file ID & metadata.
      * Uses single-request uploadType=multipart for files <= 5 MiB (2x faster), falling back to chunked resumable upload.
      */
@@ -317,7 +526,8 @@ class DriveApiClient(private val http: OkHttpClient) {
         onProgress: (bytesDone: Long, totalBytes: Long, fileName: String) -> Unit
     ): UploadedFileMeta = withContext(Dispatchers.IO) {
         val (fileName, fileSize) = queryUriNameAndSize(context, uri)
-        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        val mime = resolveMimeType(fileName, context.contentResolver.getType(uri))
+        val mediaType = safeMediaType(mime)
 
         if (fileSize in 1L..MULTIPART_FAST_LIMIT) {
             onProgress(0L, fileSize, fileName)
@@ -391,7 +601,7 @@ class DriveApiClient(private val http: OkHttpClient) {
                 val putReq = Request.Builder()
                     .url(uploadUrl)
                     .header("Content-Type", mime)
-                    .put(ByteArray(0).toRequestBody(mime.toMediaType()))
+                    .put(ByteArray(0).toRequestBody(mediaType))
                     .build()
                 http.newCall(putReq).execute().use { r ->
                     lastBody = r.body?.string().orEmpty()
@@ -410,7 +620,7 @@ class DriveApiClient(private val http: OkHttpClient) {
                     if (filled == 0) break
 
                     val endByte = offset + filled - 1
-                    val chunkBody = buf.copyOf(filled).toRequestBody(mime.toMediaType())
+                    val chunkBody = buf.copyOf(filled).toRequestBody(mediaType)
                     val putReq = Request.Builder()
                         .url(uploadUrl)
                         .header("Content-Type", mime)
@@ -441,7 +651,7 @@ class DriveApiClient(private val http: OkHttpClient) {
     }
 
     /**
-     * Streams an Android content:// Uri to Google Drive in 2 MiB resumable chunks (low RAM).
+     * Streams an Android content:// Uri to Google Drive in fast resumable chunks (low RAM).
      */
     suspend fun uploadUriResumable(
         context: Context,
@@ -451,7 +661,8 @@ class DriveApiClient(private val http: OkHttpClient) {
         onProgress: (bytesDone: Long, totalBytes: Long, fileName: String) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val (fileName, fileSize) = queryUriNameAndSize(context, uri)
-        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        val mime = resolveMimeType(fileName, context.contentResolver.getType(uri))
+        val mediaType = safeMediaType(mime)
 
         val meta = JSONObject().apply {
             put("name", fileName)
@@ -481,11 +692,10 @@ class DriveApiClient(private val http: OkHttpClient) {
             onProgress(0L, fileSize, fileName)
 
             if (fileSize == 0L) {
-                // Empty file single PUT
                 val putReq = Request.Builder()
                     .url(uploadUrl)
                     .header("Content-Type", mime)
-                    .put(ByteArray(0).toRequestBody(mime.toMediaType()))
+                    .put(ByteArray(0).toRequestBody(mediaType))
                     .build()
                 http.newCall(putReq).execute().use { r ->
                     if (!r.isSuccessful) throw IllegalStateException("Upload failed (${r.code})")
@@ -505,7 +715,7 @@ class DriveApiClient(private val http: OkHttpClient) {
                 if (filled == 0) break
 
                 val endByte = offset + filled - 1
-                val chunkBody = buf.copyOf(filled).toRequestBody(mime.toMediaType())
+                val chunkBody = buf.copyOf(filled).toRequestBody(mediaType)
                 val putReq = Request.Builder()
                     .url(uploadUrl)
                     .header("Content-Type", mime)
@@ -623,7 +833,7 @@ class DriveApiClient(private val http: OkHttpClient) {
         fileName: String,
         mimeType: String
     ): Pair<Uri, OutputStream> {
-        val safeMime = mimeType.ifBlank { "application/octet-stream" }
+        val safeMime = resolveMimeType(fileName, mimeType)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
