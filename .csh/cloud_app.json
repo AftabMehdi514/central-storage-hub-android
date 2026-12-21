@@ -6,12 +6,12 @@
   "stack": "",
   "executable_name": "com.centralstoragehub.android",
   "install_type": "apk",
-  "version": "2.5.0",
-  "release_notes": "Update Review Dialog, Auto-Update Settings, 1.5s Live Chat & Keyboard Fix\n- Fixed keyboard covering the message input box in Messages (adjustResize + imePadding)\n- Added Update Review dialog showing accumulated upgrades, release notes, and specific/previous version install buttons\n- Added Settings toggles for Review Changelog Before Updating (default: On) and Auto-Update Installed Apps (default: Off)\n- Upgraded active Messages sync to 1.5s (10s in always-on background MessageSyncService)",
+  "version": "2.5.1",
+  "release_notes": "Android (v2.5.1): Background closed-app sync tightened from 10s → 3s, other-tab sync from 8s → 2.5s, active Messages tab stays at 1.5s.",
   "icon_path": "icon.png",
   "project_dir": "D:\\Aftab Mehdi Project Folder\\Central Hub\\central-storage-hub-android",
   "github_owner": "AftabMehdi514",
   "github_repo": "central-storage-hub-android",
   "visibility": "public",
-  "updated_at": "2026-12-21T09:54:04.038617400+00:00"
+  "updated_at": "2026-12-21T10:01:47.980253600+00:00"
 }

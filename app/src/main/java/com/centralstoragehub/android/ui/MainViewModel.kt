@@ -144,7 +144,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Instant live poller: 3s while on Messages tab, 8s on other tabs
         viewModelScope.launch {
             while (true) {
-                val waitMs = if (_uiState.value.currentTab == MainTab.MESSAGES) 1_500L else 8_000L
+                val waitMs = if (_uiState.value.currentTab == MainTab.MESSAGES) 1_500L else 2_500L
                 delay(waitMs)
                 if (_uiState.value.activeAccount != null) {
                     refreshMessages(silent = true)

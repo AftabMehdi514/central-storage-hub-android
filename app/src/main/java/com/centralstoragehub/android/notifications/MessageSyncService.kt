@@ -83,7 +83,7 @@ class MessageSyncService : Service() {
                             }
                         }
                     }
-                    delay(10_000L)
+                    delay(3_000L)
                 }
             }
         }
