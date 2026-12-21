@@ -6,12 +6,12 @@
   "stack": "",
   "executable_name": "com.centralstoragehub.android",
   "install_type": "apk",
-  "version": "2.4.1",
-  "release_notes": "Always-On Background Message Notifications & Instant Sync\n- Background MessageSyncService + BootReceiver: delivers heads-up message notifications with Open, Download, and Copy actions even when the app is closed or after reboot\n- Instant 3-second live Message auto-sync while viewing Messages (no manual Refresh needed)\n- Shared deduplication so messages never notify twice\n- Includes live download progress notifications + Open, WhatsApp, Share, and Delete actions",
+  "version": "2.4.2",
+  "release_notes": "Cloud Build Auto-Token Sync & Failure Diagnostics\n- Automatically syncs fresh Google Drive OAuth token to GitHub Secrets before every Push & Cloud Build\n- Detects previously failed or newly failed Cloud Builds and shows an error popup with the exact failed step, log summary, Copy Error, and Open Log buttons",
   "icon_path": "icon.png",
   "project_dir": "D:\\Aftab Mehdi Project Folder\\Central Hub\\central-storage-hub-android",
   "github_owner": "AftabMehdi514",
   "github_repo": "central-storage-hub-android",
   "visibility": "public",
-  "updated_at": "2026-12-21T09:13:47.275442100+00:00"
+  "updated_at": "2026-12-21T09:29:01.777192500+00:00"
 }
