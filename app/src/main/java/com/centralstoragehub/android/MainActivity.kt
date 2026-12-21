@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.centralstoragehub.android.model.MainTab
 import com.centralstoragehub.android.notifications.DownloadNotificationManager
+import com.centralstoragehub.android.notifications.MessageSyncService
 import com.centralstoragehub.android.ui.MainViewModel
 import com.centralstoragehub.android.ui.components.MoveFolderDialog
 import com.centralstoragehub.android.ui.components.TransferDock
@@ -90,6 +91,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onResumeRefresh()
+        if (viewModel.uiState.value.accounts.isNotEmpty()) {
+            MessageSyncService.start(this)
+        }
     }
 
     @Suppress("DEPRECATION")

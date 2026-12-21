@@ -135,10 +135,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshMessages()
         }
 
-        // Background 12s silent poller for incoming messages from other devices
+        // Instant live poller: 3s while on Messages tab, 8s on other tabs
         viewModelScope.launch {
             while (true) {
-                delay(12_000L)
+                val waitMs = if (_uiState.value.currentTab == MainTab.MESSAGES) 3_000L else 8_000L
+                delay(waitMs)
                 if (_uiState.value.activeAccount != null) {
                     refreshMessages(silent = true)
                 }
@@ -1097,16 +1098,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val token = validTokenFor(acc)
                 messagesManager.listMessages(token, acc.email)
             }.onSuccess { ws ->
-                if (!messageBaselineReady) {
-                    ws.messages.forEach { seenMessageIds.add(it.id) }
-                    messageBaselineReady = true
-                } else {
-                    val fresh = ws.messages.filter { msg ->
-                        !msg.pending &&
-                            msg.id !in seenMessageIds &&
-                            msg.deviceName.trim().lowercase() != myDevice
-                    }
-                    ws.messages.forEach { seenMessageIds.add(it.id) }
+                val fresh = DownloadNotificationManager.processIncomingMessages(ctx, ws.messages, myDevice)
+                if (fresh.isNotEmpty() && _uiState.value.currentTab != MainTab.MESSAGES) {
                     fresh.takeLast(3).forEach { msg ->
                         val chName = ws.channels.firstOrNull { it.id == msg.channelId }?.name ?: msg.channelId
                         DownloadNotificationManager.showNewMessageNotification(

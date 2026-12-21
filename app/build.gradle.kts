@@ -19,8 +19,8 @@ android {
         applicationId = "com.centralstoragehub.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 231
-        versionName = "2.3.0"
+        versionCode = 241
+        versionName = "2.4.0"
 
         vectorDrawables {
             useSupportLibrary = true

@@ -21,6 +21,9 @@ object DownloadNotificationManager {
     private const val CHANNEL_PROGRESS = "shipdeck_download_progress"
     private const val CHANNEL_COMPLETE = "shipdeck_download_complete"
     private const val CHANNEL_MESSAGES = "shipdeck_messages"
+    private const val CHANNEL_SYNC_BG = "shipdeck_sync_background"
+    const val BG_SYNC_NOTIF_ID = 49999
+    private const val PREFS_SEEN_MSGS = "shipdeck_seen_messages_v1"
 
     const val ACTION_OPEN = "com.centralstoragehub.android.action.DOWNLOAD_OPEN"
     const val ACTION_WHATSAPP = "com.centralstoragehub.android.action.DOWNLOAD_WHATSAPP"
@@ -67,9 +70,18 @@ object DownloadNotificationManager {
             ).apply {
                 description = "Incoming ShipDeck messages from your PC and other devices"
             }
+            val bgSyncChannel = NotificationChannel(
+                CHANNEL_SYNC_BG,
+                "Background Message Sync",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Keeps ShipDeck listening for new messages even when the app is closed"
+                setShowBadge(false)
+            }
             nm.createNotificationChannel(progressChannel)
             nm.createNotificationChannel(completeChannel)
             nm.createNotificationChannel(msgChannel)
+            nm.createNotificationChannel(bgSyncChannel)
         }
     }
 
@@ -387,6 +399,56 @@ object DownloadNotificationManager {
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
         }
+    }
+
+
+    fun buildBackgroundSyncNotification(context: Context): android.app.Notification {
+        ensureChannels(context)
+        val openIntent = Intent(context, com.centralstoragehub.android.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_OPEN_TAB, "messages")
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            BG_SYNC_NOTIF_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, CHANNEL_SYNC_BG)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle("ShipDeck Sync Active")
+            .setContentText("Listening for new messages from your PC & devices")
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(pi)
+            .build()
+    }
+
+    @Synchronized
+    fun processIncomingMessages(
+        context: Context,
+        messages: List<com.centralstoragehub.android.model.HubMessage>,
+        myDeviceLower: String
+    ): List<com.centralstoragehub.android.model.HubMessage> {
+        val prefs = context.getSharedPreferences(PREFS_SEEN_MSGS, Context.MODE_PRIVATE)
+        val initialized = prefs.getBoolean("initialized", false)
+        val existing = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (!initialized) {
+            messages.forEach { existing.add(it.id) }
+            val trimmed = existing.toList().takeLast(500).toSet()
+            prefs.edit().putBoolean("initialized", true).putStringSet("ids", trimmed).apply()
+            return emptyList()
+        }
+        val fresh = messages.filter { msg ->
+            !msg.pending &&
+                msg.id !in existing &&
+                msg.deviceName.trim().lowercase(Locale.US) != myDeviceLower
+        }
+        messages.forEach { existing.add(it.id) }
+        val trimmed = existing.toList().takeLast(500).toSet()
+        prefs.edit().putStringSet("ids", trimmed).apply()
+        return fresh
     }
 
     private fun formatSize(bytes: Long): String {
