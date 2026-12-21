@@ -61,6 +61,8 @@ data class HubUiState(
     val isLoadingStore: Boolean = false,
     val canInstallApks: Boolean = true,
     val installingAppId: String? = null,
+    val showUpdateReview: Boolean = true,
+    val autoUpdateApps: Boolean = false,
 
     // Transfers & Logs
     val transfers: List<TransferItem> = emptyList(),
@@ -110,6 +112,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
     private val seenMessageIds = HashSet<String>()
     private var messageBaselineReady = false
+    private val uiPrefs = application.getSharedPreferences("shipdeck_ui_prefs", android.content.Context.MODE_PRIVATE)
+    private val autoUpdatedKeys = HashSet<String>()
 
     init {
         val persisted = configStore.loadState()
@@ -124,7 +128,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             accounts = persisted.accounts,
             activeAccountId = defaultAcc?.id,
             breadcrumbs = initialCrumbs,
-            canInstallApks = canInstall
+            canInstallApks = canInstall,
+            showUpdateReview = uiPrefs.getBoolean("show_update_review", true),
+            autoUpdateApps = uiPrefs.getBoolean("auto_update_apps", false)
         )
         addLog("info", "ShipDeck Mobile ready", "Universal Share Sheet + Multi-Channel Messages active.")
         cleanupStaleStagedFiles()
@@ -138,7 +144,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Instant live poller: 3s while on Messages tab, 8s on other tabs
         viewModelScope.launch {
             while (true) {
-                val waitMs = if (_uiState.value.currentTab == MainTab.MESSAGES) 3_000L else 8_000L
+                val waitMs = if (_uiState.value.currentTab == MainTab.MESSAGES) 1_500L else 8_000L
                 delay(waitMs)
                 if (_uiState.value.activeAccount != null) {
                     refreshMessages(silent = true)
@@ -182,6 +188,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshMessages()
         }
+    }
+
+    fun setShowUpdateReview(enabled: Boolean) {
+        uiPrefs.edit().putBoolean("show_update_review", enabled).apply()
+        _uiState.update { it.copy(showUpdateReview = enabled) }
+    }
+
+    fun setAutoUpdateApps(enabled: Boolean) {
+        uiPrefs.edit().putBoolean("auto_update_apps", enabled).apply()
+        _uiState.update { it.copy(autoUpdateApps = enabled) }
+        if (enabled) {
+            triggerAutoUpdateIfEnabled()
+        }
+    }
+
+    private fun triggerAutoUpdateIfEnabled() {
+        val state = _uiState.value
+        if (!state.autoUpdateApps || state.installingAppId != null) return
+        val candidate = state.storeCatalog.apps.firstOrNull { app ->
+            if (app.platform != "android" || app.archived || app.releases.isEmpty()) return@firstOrNull false
+            val inst = state.installedApps[app.appId] ?: return@firstOrNull false
+            if (app.latestVersion.isBlank() || inst.installedVersion == app.latestVersion) return@firstOrNull false
+            val key = "${app.appId}@${app.latestVersion}"
+            key !in autoUpdatedKeys
+        } ?: return
+        val latest = candidate.releases.firstOrNull() ?: return
+        autoUpdatedKeys.add("${candidate.appId}@${latest.version}")
+        showToast("Auto-updating ${candidate.name} to v${latest.version}...")
+        installStoreRelease(candidate, latest)
     }
 
     fun clearToast() {
@@ -785,6 +820,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 completeTransfer(transferId, "${app.name} v${release.version}", "Ready to install")
                 val resolved = storeManager.resolveInstalledApps(ctx, _uiState.value.storeCatalog.apps)
                 _uiState.update { it.copy(installedApps = resolved) }
+                triggerAutoUpdateIfEnabled()
                 addLog("success", "APK Installer launched", msg)
                 showToast(msg)
             }.onFailure { err ->

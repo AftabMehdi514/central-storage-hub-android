@@ -358,7 +358,9 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
                     onImportOAuthJson = viewModel::importOAuthJson,
                     onExportOAuthJson = viewModel::exportOAuthJson,
                     onCopyLogsText = viewModel::formatLogsForClipboard,
-                    onClearLogs = viewModel::clearLogs
+                    onClearLogs = viewModel::clearLogs,
+                    onToggleUpdateReview = viewModel::setShowUpdateReview,
+                    onToggleAutoUpdate = viewModel::setAutoUpdateApps
                 )
             }
         }

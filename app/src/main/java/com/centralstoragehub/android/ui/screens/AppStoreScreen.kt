@@ -43,6 +43,8 @@ fun AppStoreScreen(
     onLaunchApp: (StoreApp) -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    var reviewUpdateApp by remember { mutableStateOf<StoreApp?>(null) }
+
     val visibleApps = remember(state.storeCatalog.apps, state.storePlatformFilter) {
         when (state.storePlatformFilter) {
             "android" -> state.storeCatalog.apps.filter { it.platform == "android" }
@@ -249,7 +251,16 @@ fun AppStoreScreen(
                                 app = app,
                                 installed = state.installedApps[app.appId],
                                 isBusy = state.installingAppId == app.appId,
-                                onInstallRelease = { rel -> onInstallRelease(app, rel) },
+                                onInstallRelease = { rel ->
+                                    val instRec = state.installedApps[app.appId]
+                                    val isLatest = app.releases.firstOrNull()?.version == rel.version
+                                    val hasUpd = instRec != null && app.latestVersion.isNotBlank() && instRec.installedVersion != app.latestVersion
+                                    if (state.showUpdateReview && isLatest && (hasUpd || app.releases.size > 1)) {
+                                        reviewUpdateApp = app
+                                    } else {
+                                        onInstallRelease(app, rel)
+                                    }
+                                },
                                 onLaunch = { onLaunchApp(app) }
                             )
                         }
@@ -258,6 +269,177 @@ fun AppStoreScreen(
             }
         }
     }
+
+    reviewUpdateApp?.let { targetApp ->
+        UpdateReviewDialog(
+            app = targetApp,
+            installed = state.installedApps[targetApp.appId],
+            onDismiss = { reviewUpdateApp = null },
+            onInstall = { rel ->
+                reviewUpdateApp = null
+                onInstallRelease(targetApp, rel)
+            }
+        )
+    }
+}
+
+@Composable
+private fun UpdateReviewDialog(
+    app: StoreApp,
+    installed: InstalledAppRecord?,
+    onDismiss: () -> Unit,
+    onInstall: (StoreRelease) -> Unit
+) {
+    var showEarlier by remember { mutableStateOf(false) }
+    val releases = app.releases
+    val latest = releases.firstOrNull()
+    val curIdx = if (installed != null) releases.indexOfFirst { it.version == installed.installedVersion } else -1
+    val accumulated = when {
+        curIdx > 0 -> releases.subList(0, curIdx)
+        curIdx == 0 -> emptyList()
+        else -> releases.take(1)
+    }
+    val earlier = when {
+        curIdx > 0 -> releases.subList(curIdx, releases.size)
+        curIdx == 0 -> releases
+        else -> releases.drop(1)
+    }
+    val primaryList = if (accumulated.isNotEmpty()) accumulated else releases.take(1)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HubColors.CardBg,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Review Update · ${app.name}",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = HubColors.Obsidian
+                )
+                Text(
+                    text = buildString {
+                        if (installed != null) {
+                            append("v${installed.installedVersion} → v${app.latestVersion}")
+                        } else {
+                            append("Latest v${app.latestVersion}")
+                        }
+                        if (accumulated.size > 1) {
+                            append(" · ${accumulated.size} accumulated upgrades")
+                        }
+                    },
+                    fontSize = 12.sp,
+                    color = HubColors.Emerald,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(primaryList) { rel ->
+                    val isLatest = latest != null && rel.version == latest.version
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isLatest) Color(0xFFF0FDF4) else HubColors.CanvasBg,
+                        border = BorderStroke(1.dp, if (isLatest) Color(0xFF86EFAC) else HubColors.Border)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = if (isLatest) "v${rel.version} · Latest" else "v${rel.version}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                        color = HubColors.Obsidian
+                                    )
+                                    Text(
+                                        text = "${formatDateShort(rel.publishedAt)} · ${formatBytes(rel.size)}",
+                                        fontSize = 11.sp,
+                                        color = HubColors.TextMuted
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onInstall(rel) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Install", fontSize = 11.5.sp)
+                                }
+                            }
+                            Text(
+                                text = rel.releaseNotes.ifBlank { "No release notes provided for this version." },
+                                fontSize = 12.sp,
+                                color = Color(0xFF334155)
+                            )
+                        }
+                    }
+                }
+                if (earlier.isNotEmpty()) {
+                    item {
+                        TextButton(onClick = { showEarlier = !showEarlier }) {
+                            Text(
+                                if (showEarlier) "Hide Earlier Versions" else "Choose Specific Previous Version (${earlier.size})",
+                                fontSize = 12.sp,
+                                color = HubColors.Obsidian
+                            )
+                        }
+                    }
+                    if (showEarlier) {
+                        items(earlier) { rel ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = HubColors.CardBg,
+                                border = BorderStroke(1.dp, HubColors.Border)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("v${rel.version}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = HubColors.Obsidian)
+                                        if (rel.releaseNotes.isNotBlank()) {
+                                            Text(rel.releaseNotes, fontSize = 11.5.sp, color = HubColors.TextMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onInstall(rel) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(if (installed?.installedVersion == rel.version) "Reinstall" else "Install", fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (latest != null) {
+                Button(
+                    onClick = { onInstall(latest) },
+                    colors = ButtonDefaults.buttonColors(containerColor = HubColors.Emerald, contentColor = Color.White)
+                ) {
+                    Text("Update to Latest (v${latest.version})")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = HubColors.TextMuted)
+            }
+        }
+    )
 }
 
 @Composable

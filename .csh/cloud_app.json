@@ -6,12 +6,12 @@
   "stack": "",
   "executable_name": "com.centralstoragehub.android",
   "install_type": "apk",
-  "version": "2.4.2",
-  "release_notes": "Cloud Build Auto-Token Sync & Failure Diagnostics\n- Automatically syncs fresh Google Drive OAuth token to GitHub Secrets before every Push & Cloud Build\n- Detects previously failed or newly failed Cloud Builds and shows an error popup with the exact failed step, log summary, Copy Error, and Open Log buttons",
+  "version": "2.5.0",
+  "release_notes": "Update Review Dialog, Auto-Update Settings, 1.5s Live Chat & Keyboard Fix\n- Fixed keyboard covering the message input box in Messages (adjustResize + imePadding)\n- Added Update Review dialog showing accumulated upgrades, release notes, and specific/previous version install buttons\n- Added Settings toggles for Review Changelog Before Updating (default: On) and Auto-Update Installed Apps (default: Off)\n- Upgraded active Messages sync to 1.5s (10s in always-on background MessageSyncService)",
   "icon_path": "icon.png",
   "project_dir": "D:\\Aftab Mehdi Project Folder\\Central Hub\\central-storage-hub-android",
   "github_owner": "AftabMehdi514",
   "github_repo": "central-storage-hub-android",
   "visibility": "public",
-  "updated_at": "2026-12-21T09:29:01.777192500+00:00"
+  "updated_at": "2026-12-21T09:40:17.595309300+00:00"
 }

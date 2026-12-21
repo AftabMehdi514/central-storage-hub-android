@@ -175,6 +175,7 @@ fun MessagesScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(HubColors.CanvasBg)
+            .imePadding()
     ) {
         // Obsidian Top Header
         Surface(color = HubColors.Obsidian, modifier = Modifier.fillMaxWidth()) {

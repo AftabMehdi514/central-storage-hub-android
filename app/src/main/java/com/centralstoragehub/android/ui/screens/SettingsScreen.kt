@@ -40,7 +40,9 @@ fun SettingsScreen(
     onImportOAuthJson: (String) -> Unit,
     onExportOAuthJson: () -> String,
     onCopyLogsText: () -> String,
-    onClearLogs: () -> Unit
+    onClearLogs: () -> Unit,
+    onToggleUpdateReview: (Boolean) -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
 
@@ -198,6 +200,85 @@ fun SettingsScreen(
                                 selected = state.scope == BrowseScope.DRIVE,
                                 onClick = { onScopeChange(BrowseScope.DRIVE) },
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2b. App Store & Update Behavior
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = HubColors.CardBg,
+                    border = BorderStroke(1.dp, HubColors.Border)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.SystemUpdate,
+                                contentDescription = null,
+                                tint = HubColors.Emerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                "App Store & Updates",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = HubColors.Obsidian
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    "Review Changelog Before Updating",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = HubColors.Obsidian
+                                )
+                                Text(
+                                    "Show all accumulated upgrades, release notes, and version picker when tapping Update (default: On).",
+                                    fontSize = 11.5.sp,
+                                    color = HubColors.TextMuted
+                                )
+                            }
+                            Switch(
+                                checked = state.showUpdateReview,
+                                onCheckedChange = onToggleUpdateReview
+                            )
+                        }
+                        HorizontalDivider(color = HubColors.Border)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    "Auto-Update Installed Apps",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = HubColors.Obsidian
+                                )
+                                Text(
+                                    "Automatically download updates when found and open the 1-tap Android install prompt (default: Off).",
+                                    fontSize = 11.5.sp,
+                                    color = HubColors.TextMuted
+                                )
+                            }
+                            Switch(
+                                checked = state.autoUpdateApps,
+                                onCheckedChange = onToggleAutoUpdate
                             )
                         }
                     }
