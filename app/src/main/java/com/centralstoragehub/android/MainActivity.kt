@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.centralstoragehub.android.model.MainTab
+import com.centralstoragehub.android.notifications.DownloadNotificationManager
 import com.centralstoragehub.android.ui.MainViewModel
 import com.centralstoragehub.android.ui.components.MoveFolderDialog
 import com.centralstoragehub.android.ui.components.TransferDock
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState == null) {
             handleIncomingShareIntent(intent)
+            handleNotificationIntent(intent)
         }
 
         setContent {
@@ -67,6 +69,22 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingShareIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val tab = intent.getStringExtra(DownloadNotificationManager.EXTRA_OPEN_TAB) ?: return
+        if (tab == "messages") {
+            val chId = intent.getStringExtra(DownloadNotificationManager.EXTRA_CHANNEL_ID)
+            val dlFileId = intent.getStringExtra(DownloadNotificationManager.EXTRA_DL_FILE_ID)
+            val dlFileName = intent.getStringExtra(DownloadNotificationManager.EXTRA_DL_FILE_NAME)
+            val dlMime = intent.getStringExtra(DownloadNotificationManager.EXTRA_DL_MIME)
+            val dlSize = intent.getLongExtra(DownloadNotificationManager.EXTRA_DL_SIZE, 0L)
+            viewModel.openMessageFromNotification(chId, dlFileId, dlFileName, dlMime, dlSize)
+            intent.removeExtra(DownloadNotificationManager.EXTRA_OPEN_TAB)
+            intent.removeExtra(DownloadNotificationManager.EXTRA_DL_FILE_ID)
+        }
     }
 
     override fun onResume() {

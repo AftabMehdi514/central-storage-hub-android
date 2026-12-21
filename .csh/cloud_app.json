@@ -6,12 +6,12 @@
   "stack": "",
   "executable_name": "com.centralstoragehub.android",
   "install_type": "apk",
-  "version": "2.2.0",
-  "release_notes": "Open on Downlaod & Notification",
+  "version": "2.3.0",
+  "release_notes": "Cloud Build v2.3.0",
   "icon_path": "icon.png",
   "project_dir": "D:\\Aftab Mehdi Project Folder\\Central Hub\\central-storage-hub-android",
   "github_owner": "AftabMehdi514",
   "github_repo": "central-storage-hub-android",
   "visibility": "public",
-  "updated_at": "2026-12-21T08:48:48.021505+00:00"
+  "updated_at": "2026-12-21T09:00:10.408180300+00:00"
 }

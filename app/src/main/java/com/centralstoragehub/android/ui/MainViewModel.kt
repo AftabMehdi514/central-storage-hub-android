@@ -14,6 +14,7 @@ import com.centralstoragehub.android.data.OAuthManager
 import com.centralstoragehub.android.model.*
 import com.centralstoragehub.android.notifications.DownloadNotificationManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,6 +108,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<HubUiState> = _uiState.asStateFlow()
 
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss")
+    private val seenMessageIds = HashSet<String>()
+    private var messageBaselineReady = false
 
     init {
         val persisted = configStore.loadState()
@@ -130,6 +133,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshCurrentFolder()
             refreshStoreCatalog()
             refreshMessages()
+        }
+
+        // Background 12s silent poller for incoming messages from other devices
+        viewModelScope.launch {
+            while (true) {
+                delay(12_000L)
+                if (_uiState.value.activeAccount != null) {
+                    refreshMessages(silent = true)
+                }
+            }
         }
     }
 
@@ -1072,14 +1085,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeChannelId = channelId) }
     }
 
-    fun refreshMessages() {
+    fun refreshMessages(silent: Boolean = false) {
         val acc = _uiState.value.activeAccount ?: return
+        val ctx = getApplication<Application>()
+        val myDevice = (android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Phone").trim().lowercase()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingMessages = true) }
+            if (!silent) {
+                _uiState.update { it.copy(isLoadingMessages = true) }
+            }
             runCatching {
                 val token = validTokenFor(acc)
                 messagesManager.listMessages(token, acc.email)
             }.onSuccess { ws ->
+                if (!messageBaselineReady) {
+                    ws.messages.forEach { seenMessageIds.add(it.id) }
+                    messageBaselineReady = true
+                } else {
+                    val fresh = ws.messages.filter { msg ->
+                        !msg.pending &&
+                            msg.id !in seenMessageIds &&
+                            msg.deviceName.trim().lowercase() != myDevice
+                    }
+                    ws.messages.forEach { seenMessageIds.add(it.id) }
+                    fresh.takeLast(3).forEach { msg ->
+                        val chName = ws.channels.firstOrNull { it.id == msg.channelId }?.name ?: msg.channelId
+                        DownloadNotificationManager.showNewMessageNotification(
+                            context = ctx,
+                            messageId = msg.id,
+                            channelId = msg.channelId,
+                            channelName = chName,
+                            deviceName = msg.deviceName,
+                            text = msg.text,
+                            attachmentFileId = msg.attachmentFileId,
+                            attachmentName = msg.attachmentName,
+                            attachmentMime = msg.attachmentMime,
+                            attachmentSize = msg.attachmentSize
+                        )
+                    }
+                }
                 _uiState.update { state ->
                     val nextCh = if (ws.channels.any { it.id == state.activeChannelId }) {
                         state.activeChannelId
@@ -1089,9 +1132,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(messagesWorkspace = ws, activeChannelId = nextCh)
                 }
             }.onFailure { err ->
-                addLog("error", "Messages sync failed", err.message ?: "Network error")
+                if (!silent) {
+                    addLog("error", "Messages sync failed", err.message ?: "Network error")
+                }
             }
-            _uiState.update { it.copy(isLoadingMessages = false) }
+            if (!silent) {
+                _uiState.update { it.copy(isLoadingMessages = false) }
+            }
+        }
+    }
+
+    fun openMessageFromNotification(
+        channelId: String?,
+        dlFileId: String?,
+        dlFileName: String?,
+        dlMime: String?,
+        dlSize: Long
+    ) {
+        _uiState.update { state ->
+            val targetCh = if (!channelId.isNullOrBlank()) channelId else state.activeChannelId
+            state.copy(currentTab = MainTab.MESSAGES, activeChannelId = targetCh)
+        }
+        refreshMessages(silent = true)
+        if (!dlFileId.isNullOrBlank() && !dlFileName.isNullOrBlank()) {
+            downloadMessageAttachment(
+                fileId = dlFileId,
+                fileName = dlFileName,
+                mime = dlMime ?: "application/octet-stream",
+                size = dlSize
+            )
         }
     }
 

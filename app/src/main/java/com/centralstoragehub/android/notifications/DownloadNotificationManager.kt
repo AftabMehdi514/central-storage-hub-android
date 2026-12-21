@@ -20,16 +20,25 @@ import java.util.Locale
 object DownloadNotificationManager {
     private const val CHANNEL_PROGRESS = "shipdeck_download_progress"
     private const val CHANNEL_COMPLETE = "shipdeck_download_complete"
+    private const val CHANNEL_MESSAGES = "shipdeck_messages"
 
     const val ACTION_OPEN = "com.centralstoragehub.android.action.DOWNLOAD_OPEN"
     const val ACTION_WHATSAPP = "com.centralstoragehub.android.action.DOWNLOAD_WHATSAPP"
     const val ACTION_SHARE = "com.centralstoragehub.android.action.DOWNLOAD_SHARE"
     const val ACTION_DELETE = "com.centralstoragehub.android.action.DOWNLOAD_DELETE"
+    const val ACTION_COPY_TEXT = "com.centralstoragehub.android.action.COPY_MESSAGE_TEXT"
 
     const val EXTRA_URI = "extra_uri"
     const val EXTRA_MIME = "extra_mime"
     const val EXTRA_FILE_NAME = "extra_file_name"
     const val EXTRA_NOTIF_ID = "extra_notif_id"
+    const val EXTRA_COPY_TEXT = "extra_copy_text"
+    const val EXTRA_OPEN_TAB = "extra_open_tab"
+    const val EXTRA_CHANNEL_ID = "extra_channel_id"
+    const val EXTRA_DL_FILE_ID = "extra_dl_file_id"
+    const val EXTRA_DL_FILE_NAME = "extra_dl_file_name"
+    const val EXTRA_DL_MIME = "extra_dl_mime"
+    const val EXTRA_DL_SIZE = "extra_dl_size"
 
     private val lastUpdateMs = HashMap<Int, Long>()
 
@@ -51,8 +60,16 @@ object DownloadNotificationManager {
             ).apply {
                 description = "Download completion alerts with Open, WhatsApp, Share, and Delete actions"
             }
+            val msgChannel = NotificationChannel(
+                CHANNEL_MESSAGES,
+                "New Messages",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Incoming ShipDeck messages from your PC and other devices"
+            }
             nm.createNotificationChannel(progressChannel)
             nm.createNotificationChannel(completeChannel)
+            nm.createNotificationChannel(msgChannel)
         }
     }
 
@@ -293,6 +310,83 @@ object DownloadNotificationManager {
             Toast.LENGTH_SHORT
         ).show()
         return deleted
+    }
+
+
+    fun showNewMessageNotification(
+        context: Context,
+        messageId: String,
+        channelId: String,
+        channelName: String,
+        deviceName: String,
+        text: String,
+        attachmentFileId: String?,
+        attachmentName: String?,
+        attachmentMime: String?,
+        attachmentSize: Long?
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+
+        val notifId = 50000 + (messageId.hashCode() and 0x0FFF)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        val openIntent = Intent(context, com.centralstoragehub.android.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_OPEN_TAB, "messages")
+            putExtra(EXTRA_CHANNEL_ID, channelId)
+        }
+        val openPending = PendingIntent.getActivity(context, notifId * 10 + 1, openIntent, flags)
+
+        val title = if (deviceName.isNotBlank()) {
+            "#$channelName · $deviceName"
+        } else {
+            "New message in #$channelName"
+        }
+        val body = when {
+            text.isNotBlank() && !attachmentName.isNullOrBlank() -> "$text\nAttachment: $attachmentName"
+            text.isNotBlank() -> text
+            !attachmentName.isNullOrBlank() -> "Attachment: $attachmentName"
+            else -> "New message received"
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openPending)
+            .addAction(android.R.drawable.ic_menu_view, "Open", openPending)
+
+        if (!attachmentFileId.isNullOrBlank() && !attachmentName.isNullOrBlank()) {
+            val dlIntent = Intent(context, com.centralstoragehub.android.MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(EXTRA_OPEN_TAB, "messages")
+                putExtra(EXTRA_CHANNEL_ID, channelId)
+                putExtra(EXTRA_DL_FILE_ID, attachmentFileId)
+                putExtra(EXTRA_DL_FILE_NAME, attachmentName)
+                putExtra(EXTRA_DL_MIME, attachmentMime ?: "application/octet-stream")
+                putExtra(EXTRA_DL_SIZE, attachmentSize ?: 0L)
+            }
+            val dlPending = PendingIntent.getActivity(context, notifId * 10 + 2, dlIntent, flags)
+            builder.addAction(android.R.drawable.stat_sys_download, "Download", dlPending)
+        }
+
+        if (text.isNotBlank()) {
+            val copyIntent = Intent(context, DownloadActionReceiver::class.java).apply {
+                action = ACTION_COPY_TEXT
+                putExtra(EXTRA_COPY_TEXT, text)
+                putExtra(EXTRA_NOTIF_ID, notifId)
+            }
+            val copyPending = PendingIntent.getBroadcast(context, notifId * 10 + 3, copyIntent, flags)
+            builder.addAction(android.R.drawable.ic_menu_edit, "Copy", copyPending)
+        }
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        }
     }
 
     private fun formatSize(bytes: Long): String {
