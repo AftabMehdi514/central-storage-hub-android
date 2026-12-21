@@ -6,12 +6,12 @@
   "stack": "",
   "executable_name": "com.centralstoragehub.android",
   "install_type": "apk",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "release_notes": "- Upgraded incoming message notifications to native Android MessagingStyle chat UI with custom Obsidian/Emerald avatar badge, emerald accent, and Open Chat / Download / Copy actions\n- Made the persistent background sync notification swipeable, deferred, and hidden on lock screen\n- Added 1-tap Hide Persistent Sync Notification button in Settings to permanently turn off only the sync status bar item while keeping message popups active",
   "icon_path": "icon.png",
   "project_dir": "D:\\Aftab Mehdi Project Folder\\Central Hub\\central-storage-hub-android",
   "github_owner": "AftabMehdi514",
   "github_repo": "central-storage-hub-android",
   "visibility": "public",
-  "updated_at": "2026-12-21T10:41:03.208091700+00:00"
+  "updated_at": "2026-12-21T10:41:25.111558100+00:00"
 }
