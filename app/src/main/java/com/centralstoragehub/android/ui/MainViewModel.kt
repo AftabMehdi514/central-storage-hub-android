@@ -12,6 +12,7 @@ import com.centralstoragehub.android.data.DriveApiClient
 import com.centralstoragehub.android.data.MessagesManager
 import com.centralstoragehub.android.data.OAuthManager
 import com.centralstoragehub.android.model.*
+import com.centralstoragehub.android.notifications.DownloadNotificationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -660,6 +661,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startedAtMs = startedAt
                 )
             )
+            val notifId = DownloadNotificationManager.notificationIdFor(transferId)
+            DownloadNotificationManager.showProgress(ctx, notifId, file.name, 0L, file.size)
             viewModelScope.launch {
                 runCatching {
                     val token = validTokenFor(acc)
@@ -672,14 +675,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         totalBytes = file.size
                     ) { done, total ->
                         updateTransferProgress(transferId, file.name, done, total, "Downloading")
+                        DownloadNotificationManager.showProgress(ctx, notifId, file.name, done, total)
                     }
-                    completeTransfer(transferId, file.name, "Saved to Downloads/CentralHub")
+                    completeTransfer(
+                        transferId,
+                        file.name,
+                        "Saved to Downloads/CentralHub",
+                        downloadedUri = destUri.toString(),
+                        mimeType = file.mimeType
+                    )
+                    DownloadNotificationManager.showCompleted(ctx, notifId, file.name, destUri, file.mimeType)
                     addLog("success", "Downloaded ${file.name}", "Saved to Downloads/CentralHub ($destUri)")
                     if (filesOnly.size == 1) {
                         showToast("Saved ${file.name} to Downloads/CentralHub")
                     }
                 }.onFailure { err ->
                     failTransfer(transferId, err.message ?: "Download failed")
+                    DownloadNotificationManager.showFailed(ctx, notifId, file.name, err.message ?: "Download failed")
                     addLog("error", "Download failed: ${file.name}", err.message ?: "Unknown")
                 }
             }
@@ -811,7 +823,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun completeTransfer(id: String, fileName: String, msg: String) {
+    private fun completeTransfer(
+        id: String,
+        fileName: String,
+        msg: String,
+        downloadedUri: String? = null,
+        mimeType: String? = null
+    ) {
         _uiState.update { state ->
             state.copy(
                 transfers = state.transfers.map { t ->
@@ -820,10 +838,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         bytesDone = t.totalBytes.coerceAtLeast(t.bytesDone),
                         status = "completed",
                         message = msg,
-                        etaSeconds = 0L
+                        etaSeconds = 0L,
+                        downloadedUri = downloadedUri ?: t.downloadedUri,
+                        mimeType = mimeType ?: t.mimeType
                     )
                 }
             )
+        }
+    }
+
+    fun openDownloadedTransfer(item: TransferItem) {
+        val uriStr = item.downloadedUri ?: return
+        DownloadNotificationManager.openDownloadedFile(
+            getApplication(),
+            Uri.parse(uriStr),
+            item.mimeType,
+            item.fileName
+        )
+    }
+
+    fun shareTransferToWhatsApp(item: TransferItem) {
+        val uriStr = item.downloadedUri ?: return
+        DownloadNotificationManager.shareToWhatsApp(
+            getApplication(),
+            Uri.parse(uriStr),
+            item.mimeType,
+            item.fileName
+        )
+    }
+
+    fun shareTransferFile(item: TransferItem) {
+        val uriStr = item.downloadedUri ?: return
+        DownloadNotificationManager.shareFile(
+            getApplication(),
+            Uri.parse(uriStr),
+            item.mimeType,
+            item.fileName
+        )
+    }
+
+    fun deleteDownloadedTransfer(item: TransferItem) {
+        val uriStr = item.downloadedUri ?: return
+        val ctx = getApplication<Application>()
+        val deleted = DownloadNotificationManager.deleteDownloadedFile(ctx, Uri.parse(uriStr), item.fileName)
+        DownloadNotificationManager.cancel(ctx, DownloadNotificationManager.notificationIdFor(item.id))
+        if (deleted) {
+            _uiState.update { state ->
+                state.copy(transfers = state.transfers.filterNot { it.id == item.id })
+            }
         }
     }
 
@@ -1277,13 +1339,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadMessageAttachment(fileId: String, fileName: String, mime: String, size: Long) {
         val acc = _uiState.value.activeAccount ?: return
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             val tid = UUID.randomUUID().toString()
+            val notifId = DownloadNotificationManager.notificationIdFor(tid)
             upsertTransfer(TransferItem(tid, "download", fileName, 0L, size, "active", "Downloading...", System.currentTimeMillis()))
+            DownloadNotificationManager.showProgress(ctx, notifId, fileName, 0L, size)
             runCatching {
                 val token = validTokenFor(acc)
                 driveClient.downloadToPublicDownloads(
-                    context = getApplication(),
+                    context = ctx,
                     accessToken = token,
                     fileId = fileId,
                     fileName = fileName,
@@ -1291,13 +1356,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     totalBytes = size,
                     onProgress = { done, total ->
                         updateTransferProgress(tid, fileName, done, total, "Downloading...")
+                        DownloadNotificationManager.showProgress(ctx, notifId, fileName, done, total)
                     }
                 )
-            }.onSuccess {
-                completeTransfer(tid, fileName, "Saved to Downloads")
+            }.onSuccess { destUri ->
+                completeTransfer(
+                    tid,
+                    fileName,
+                    "Saved to Downloads/CentralHub",
+                    downloadedUri = destUri.toString(),
+                    mimeType = mime
+                )
+                DownloadNotificationManager.showCompleted(ctx, notifId, fileName, destUri, mime)
                 showToast("Saved $fileName to Downloads/CentralHub")
             }.onFailure { err ->
                 failTransfer(tid, err.message ?: "Download failed")
+                DownloadNotificationManager.showFailed(ctx, notifId, fileName, err.message ?: "Download failed")
                 showToast("Download failed: ${err.message}")
             }
         }

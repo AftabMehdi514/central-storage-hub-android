@@ -123,7 +123,9 @@ data class TransferItem(
     val message: String,
     val startedAtMs: Long,
     val speedBps: Double = 0.0,
-    val etaSeconds: Long? = null
+    val etaSeconds: Long? = null,
+    val downloadedUri: String? = null,
+    val mimeType: String? = null
 )
 
 data class LogEntry(

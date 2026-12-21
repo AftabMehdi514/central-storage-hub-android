@@ -1,6 +1,9 @@
 package com.centralstoragehub.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
@@ -142,6 +145,23 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
         }
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
         if (!msg.isNullOrBlank()) {
@@ -157,7 +177,11 @@ private fun CentralHubRoot(viewModel: MainViewModel) {
             Column(modifier = Modifier.background(HubColors.CanvasBg)) {
                 TransferDock(
                     transfers = state.transfers,
-                    onClearCompleted = viewModel::clearCompletedTransfers
+                    onClearCompleted = viewModel::clearCompletedTransfers,
+                    onOpenDownloaded = viewModel::openDownloadedTransfer,
+                    onShareWhatsApp = viewModel::shareTransferToWhatsApp,
+                    onShareFile = viewModel::shareTransferFile,
+                    onDeleteDownloaded = viewModel::deleteDownloadedTransfer
                 )
                 NavigationBar(
                     containerColor = HubColors.CardBg,

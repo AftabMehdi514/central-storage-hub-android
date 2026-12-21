@@ -196,6 +196,10 @@ fun FileIconBadge(
 fun TransferDock(
     transfers: List<TransferItem>,
     onClearCompleted: () -> Unit,
+    onOpenDownloaded: (TransferItem) -> Unit = {},
+    onShareWhatsApp: (TransferItem) -> Unit = {},
+    onShareFile: (TransferItem) -> Unit = {},
+    onDeleteDownloaded: (TransferItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (transfers.isEmpty()) return
@@ -274,6 +278,68 @@ fun TransferDock(
                         contentDescription = null,
                         tint = HubColors.TextMuted
                     )
+                }
+            }
+
+            if (active.isEmpty() && lead.kind == "download" && lead.status == "completed" && !lead.downloadedUri.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = { onOpenDownloaded(lead) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = HubColors.Obsidian,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Open", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    FilledTonalButton(
+                        onClick = { onShareWhatsApp(lead) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = HubColors.EmeraldSoft,
+                            contentColor = HubColors.Emerald
+                        )
+                    ) {
+                        Icon(Icons.Outlined.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("WhatsApp", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { onShareFile(lead) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, HubColors.BorderSubtle)
+                    ) {
+                        Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(14.dp), tint = HubColors.TextPrimary)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Share", fontSize = 11.sp, color = HubColors.TextPrimary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(
+                        onClick = { onDeleteDownloaded(lead) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete downloaded file",
+                            tint = HubColors.Danger,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 

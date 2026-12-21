@@ -5,11 +5,11 @@ This repository is managed by **ShipDeck** and linked to GitHub Actions Cloud Bu
 ## Repository & Release Target
 - **App Name:** Central Storage Hub (Android)
 - **App ID:** `central-storage-hub-android`
-- **Platform:** `android` (`apk`)
+- **Platform:** `android` (`apk`) · **Stack:** `auto`
 - **GitHub Repo:** https://github.com/AftabMehdi514/central-storage-hub-android
 - **Branch:** `main`
 - **Visibility:** `public`
-- **Current Version:** `2.1.0`
+- **Current Version:** `2.2.0`
 
 ## How Releases Are Triggered Automatically
 1. Make your code changes in this folder.
