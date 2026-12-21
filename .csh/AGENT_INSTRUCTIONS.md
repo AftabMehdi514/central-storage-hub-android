@@ -9,7 +9,7 @@ This repository is managed by **ShipDeck** and linked to GitHub Actions Cloud Bu
 - **GitHub Repo:** https://github.com/AftabMehdi514/central-storage-hub-android
 - **Branch:** `main`
 - **Visibility:** `public`
-- **Current Version:** `2.5.1`
+- **Current Version:** `2.5.2`
 
 ## How Releases Are Triggered Automatically
 1. Make your code changes in this folder.

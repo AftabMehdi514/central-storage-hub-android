@@ -1,19 +1,26 @@
 package com.centralstoragehub.android.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import java.io.File
 import java.util.Locale
 
@@ -21,7 +28,7 @@ object DownloadNotificationManager {
     private const val CHANNEL_PROGRESS = "shipdeck_download_progress"
     private const val CHANNEL_COMPLETE = "shipdeck_download_complete"
     private const val CHANNEL_MESSAGES = "shipdeck_messages"
-    private const val CHANNEL_SYNC_BG = "shipdeck_sync_background"
+    const val CHANNEL_SYNC_BG = "shipdeck_sync_background"
     const val BG_SYNC_NOTIF_ID = 49999
     private const val PREFS_SEEN_MSGS = "shipdeck_seen_messages_v1"
 
@@ -72,11 +79,15 @@ object DownloadNotificationManager {
             }
             val bgSyncChannel = NotificationChannel(
                 CHANNEL_SYNC_BG,
-                "Background Message Sync",
+                "Background Sync Status (Safe to Hide)",
                 NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Keeps ShipDeck listening for new messages even when the app is closed"
+                description = "Silent background listener status — you can turn this channel OFF without affecting New Messages alerts"
                 setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
             nm.createNotificationChannel(progressChannel)
             nm.createNotificationChannel(completeChannel)
@@ -325,6 +336,34 @@ object DownloadNotificationManager {
     }
 
 
+    private fun createBrandAvatarBitmap(label: String): Bitmap {
+        val size = 128
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0F172A.toInt()
+            style = Paint.Style.FILL
+        }
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF10B981.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
+            textSize = 48f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val r = size / 2f
+        canvas.drawCircle(r, r, r - 3f, bgPaint)
+        canvas.drawCircle(r, r, r - 5f, ringPaint)
+        val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+        val yPos = r - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(initial, r, yPos, textPaint)
+        return bmp
+    }
+
     fun showNewMessageNotification(
         context: Context,
         messageId: String,
@@ -350,27 +389,43 @@ object DownloadNotificationManager {
         }
         val openPending = PendingIntent.getActivity(context, notifId * 10 + 1, openIntent, flags)
 
-        val title = if (deviceName.isNotBlank()) {
-            "#$channelName · $deviceName"
-        } else {
-            "New message in #$channelName"
-        }
+        val senderLabel = deviceName.trim().ifBlank { "ShipDeck Device" }
         val body = when {
             text.isNotBlank() && !attachmentName.isNullOrBlank() -> "$text\nAttachment: $attachmentName"
             text.isNotBlank() -> text
-            !attachmentName.isNullOrBlank() -> "Attachment: $attachmentName"
+            !attachmentName.isNullOrBlank() -> "Sent an attachment: $attachmentName"
             else -> "New message received"
         }
 
+        val avatarBmp = createBrandAvatarBitmap(channelName.ifBlank { senderLabel })
+        val senderPerson = Person.Builder()
+            .setName(senderLabel)
+            .setIcon(IconCompat.createWithBitmap(avatarBmp))
+            .build()
+        val mePerson = Person.Builder()
+            .setName("You")
+            .build()
+
+        val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
+            .setConversationTitle("ShipDeck · #$channelName")
+            .setGroupConversation(true)
+            .addMessage(body, System.currentTimeMillis(), senderPerson)
+
         val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(title)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setLargeIcon(avatarBmp)
+            .setColor(0xFF10B981.toInt())
+            .setSubText("ShipDeck · #$channelName")
+            .setContentTitle("$senderLabel · #$channelName")
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setStyle(messagingStyle)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(openPending)
-            .addAction(android.R.drawable.ic_menu_view, "Open", openPending)
+            .addAction(android.R.drawable.ic_menu_view, "Open Chat", openPending)
 
         if (!attachmentFileId.isNullOrBlank() && !attachmentName.isNullOrBlank()) {
             val dlIntent = Intent(context, com.centralstoragehub.android.MainActivity::class.java).apply {
@@ -401,7 +456,6 @@ object DownloadNotificationManager {
         }
     }
 
-
     fun buildBackgroundSyncNotification(context: Context): android.app.Notification {
         ensureChannels(context)
         val openIntent = Intent(context, com.centralstoragehub.android.MainActivity::class.java).apply {
@@ -415,11 +469,15 @@ object DownloadNotificationManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(context, CHANNEL_SYNC_BG)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle("ShipDeck Sync Active")
-            .setContentText("Listening for new messages from your PC & devices")
-            .setOngoing(true)
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setColor(0xFF10B981.toInt())
+            .setContentTitle("ShipDeck Sync")
+            .setContentText("Swipe to dismiss or hide in Settings")
+            .setOngoing(false)
             .setSilent(true)
+            .setShowWhen(false)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(pi)
             .build()

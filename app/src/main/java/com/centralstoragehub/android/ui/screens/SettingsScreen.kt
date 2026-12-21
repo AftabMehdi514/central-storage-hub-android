@@ -16,7 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import com.centralstoragehub.android.notifications.DownloadNotificationManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +50,7 @@ fun SettingsScreen(
     onToggleAutoUpdate: (Boolean) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     var drivesOpen by remember { mutableStateOf(true) }
     var oauthOpen by remember { mutableStateOf(state.oauth.clientId.isBlank()) }
@@ -280,6 +286,46 @@ fun SettingsScreen(
                                 checked = state.autoUpdateApps,
                                 onCheckedChange = onToggleAutoUpdate
                             )
+                        }
+                        HorizontalDivider(color = Color(0xFFE2E8F0))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    "Hide Persistent Sync Notification",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = HubColors.Obsidian
+                                )
+                                Text(
+                                    "Turn off only the background sync status bar item while keeping New Messages popups ON.",
+                                    fontSize = 11.5.sp,
+                                    color = HubColors.TextMuted
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    DownloadNotificationManager.ensureChannels(context)
+                                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            putExtra(Settings.EXTRA_CHANNEL_ID, DownloadNotificationManager.CHANNEL_SYNC_BG)
+                                        }
+                                    } else {
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Hide", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
