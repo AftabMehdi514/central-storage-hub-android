@@ -188,7 +188,7 @@ fun AppStoreScreen(
                     onClick = { onFilterChange(key) },
                     shape = RoundedCornerShape(99.dp),
                     color = if (active) HubColors.DarkCta else HubColors.CardBg,
-                    border = BorderStroke(1.dp, if (active) HubColors.DarkCta else Color(0xFFE2E8F0)Subtle)
+                    border = BorderStroke(1.dp, if (active) HubColors.DarkCta else HubColors.BorderSubtle)
                 ) {
                     Text(
                         text = label,
@@ -486,7 +486,7 @@ private fun StoreAppCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = HubColors.CardBg,
-        border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle)
+        border = BorderStroke(1.dp, HubColors.BorderSubtle)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -566,7 +566,7 @@ private fun StoreAppCard(
                         OutlinedButton(
                             onClick = onLaunch,
                             shape = RoundedCornerShape(99.dp),
-                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle)
+                            border = BorderStroke(1.dp, HubColors.BorderSubtle)
                         ) {
                             Text("Open", color = HubColors.TextPrimary)
                         }
@@ -586,7 +586,7 @@ private fun StoreAppCard(
                                 onClick = { onInstallRelease(latestRelease) },
                                 enabled = !isBusy,
                                 shape = RoundedCornerShape(99.dp),
-                                border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle)
+                                border = BorderStroke(1.dp, HubColors.BorderSubtle)
                             ) {
                                 Text("Reinstall", color = HubColors.TextSecondary)
                             }
@@ -633,7 +633,7 @@ private fun StoreAppCard(
             // Collapsible Version History Accordion
             if (app.releases.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = Color(0xFFE2E8F0)Subtle)
+                HorizontalDivider(color = HubColors.BorderSubtle)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

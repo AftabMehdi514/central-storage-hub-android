@@ -112,7 +112,7 @@ fun SettingsScreen(
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = HubColors.CanvasBg,
-                                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle),
+                                    border = BorderStroke(1.dp, HubColors.BorderSubtle),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
@@ -137,7 +137,7 @@ fun SettingsScreen(
                                             progress = { pct },
                                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
                                             color = HubColors.Emerald,
-                                            trackColor = Color(0xFFE2E8F0)Subtle
+                                            trackColor = HubColors.BorderSubtle
                                         )
                                         Spacer(Modifier.height(4.dp))
                                         Text(
@@ -176,7 +176,7 @@ fun SettingsScreen(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = HubColors.CardBg,
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle),
+                    border = BorderStroke(1.dp, HubColors.BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -310,7 +310,7 @@ fun SettingsScreen(
                                 }
                             },
                             shape = RoundedCornerShape(99.dp),
-                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle),
+                            border = BorderStroke(1.dp, HubColors.BorderSubtle),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp), tint = HubColors.TextPrimary)
@@ -322,7 +322,7 @@ fun SettingsScreen(
                                 clipboard.setText(AnnotatedString(onExportOAuthJson()))
                             },
                             shape = RoundedCornerShape(99.dp),
-                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle),
+                            border = BorderStroke(1.dp, HubColors.BorderSubtle),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = HubColors.TextPrimary)
@@ -379,7 +379,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { clipboard.setText(AnnotatedString(onCopyLogsText())) },
                             shape = RoundedCornerShape(99.dp),
-                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle)
+                            border = BorderStroke(1.dp, HubColors.BorderSubtle)
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = HubColors.TextPrimary)
                             Spacer(Modifier.width(6.dp))
@@ -488,7 +488,7 @@ private fun ScopeChip(
         onClick = onClick,
         shape = RoundedCornerShape(99.dp),
         color = if (selected) HubColors.DarkCta else HubColors.CanvasBg,
-        border = BorderStroke(1.dp, if (selected) HubColors.DarkCta else Color(0xFFE2E8F0)Subtle),
+        border = BorderStroke(1.dp, if (selected) HubColors.DarkCta else HubColors.BorderSubtle),
         modifier = modifier
     ) {
         Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
@@ -513,7 +513,7 @@ private fun AccordionCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = HubColors.CardBg,
-        border = BorderStroke(1.dp, Color(0xFFE2E8F0)Subtle),
+        border = BorderStroke(1.dp, HubColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {
@@ -539,7 +539,7 @@ private fun AccordionCard(
                         .fillMaxWidth()
                         .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
                 ) {
-                    HorizontalDivider(color = Color(0xFFE2E8F0)Subtle)
+                    HorizontalDivider(color = HubColors.BorderSubtle)
                     Spacer(Modifier.height(12.dp))
                     content()
                 }

@@ -771,6 +771,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 addLog("info", "App Store synced", "${catalog.apps.size} app(s) loaded from .CentralAppStore.")
+                triggerAutoUpdateIfEnabled()
             }.onFailure { err ->
                 addLog("error", "App Store sync failed", err.message ?: "Unknown")
                 showToast("Store sync failed: ${err.message}")
