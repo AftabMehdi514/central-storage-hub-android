@@ -216,7 +216,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val latest = candidate.releases.firstOrNull() ?: return
         autoUpdatedKeys.add("${candidate.appId}@${latest.version}")
         showToast("Auto-updating ${candidate.name} to v${latest.version}...")
-        installStoreRelease(candidate, latest)
+        installStoreApk(candidate, latest)
     }
 
     fun clearToast() {
